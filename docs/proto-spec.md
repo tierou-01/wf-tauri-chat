@@ -4,9 +4,10 @@
 
 ## 0. 状态
 
-- 本文件为 M1 Batch A 占位：仅记录 T2 已固化的 AES/token 事实。
-- 待补章节（T3/T9）：鉴权流、topic 表（MP/MS/MN/MGS/GMN/ROFL/GETTOKEN/UPUI/GC）、
-  proto2 required 清单、CONNACK/PUBACK 尾包格式、错误码表。
+- 本文件为 M1 协议事实固化：T2（AES/token）、T3（protobuf）、T4（MQTT 帧层）、
+  T5（传输/会话状态机）、T6（鉴权/连接编排）已固化；T7–T9 待补。
+- 待补章节（T9）：topic 表（MP/MS/MN/MGS/GMN/ROFL/GETTOKEN/UPUI/GC）、
+  MS ack 双 BE64 细节、推送分发时序。
 
 ## 1. AES 事实（T2 已固化）
 
@@ -78,3 +79,35 @@
 - **ConnectAckPayload 显式 optional 0 值字段 re-encode 时丢失**：proto2 optional 语义下
   0 值字段不上线，decode 后 re-encode 会省略这些字段；对端按缺省值（0）解释，行为等价。
   T5 对接时如遇字段缺失按此条处理，不要当作解码错误。
+
+## 7. 传输与会话状态机事实（T5 已固化）
+
+- CONNECT：`clientId`=登录 clientId、`username`=userId、`password`=AESEncrypt(strToken, secret)
+  原始密文字节（非 base64）；protocol level=4、flags=0xC2、keepalive 可配（默认 120s）。
+- CONNACK：`body[0]`=ack flags（bit0=session present）、`body[1]`=code、`body[2..]`=ConnectAckPayload
+  （protobuf，全 optional）。客户端必须原样保留尾包并交给 `pb::msgs::ConnectAckPayload::decode`。
+- CONNACK 返回码映射：4/5 -> `Auth(BadSecret)`；7 -> `Auth(TokenExpired)`；8 -> `Auth(BadSecret)`；
+  1/2/6 -> `Protocol`；3 -> `Transport`；其余非 0 -> `Protocol`。
+- PUBACK：`body[0..2]`=packetId、`body[2..]`=野火响应体（extra）。QoS1 publish 以 packetId 维护
+  Pending 表（packetId -> oneshot），PUBACK 尾包回填响应体；超时 -> `Timeout` 且清理 Pending 表项。
+- keepalive：每 keepalive/2 发 PINGREQ；连续 2 次无 PINGRESP 判半开，主动断开并触发重连。
+- 重连退避：1,2,4,8,16,30s ±20% 抖动；超出表长按最后一档 30s。
+- 读循环：无数据时 `read().await`，不得空转 CPU（`read_polls` 诊断计数空闲期应为 0）。
+- 服务端直投 PUBLISH（QoS0）payload 为明文 protobuf，经 `events()` 转发给会话层。
+
+## 8. 鉴权与连接编排事实（T6 已固化）
+
+- app-server `/login_pwd`：POST `{app_server}/login_pwd`，请求体
+  `{mobile,password,clientId,platform}`；platform 常量 Linux=7 / Windows=3。
+  响应 `RestResult{code,message,result:{userId,token,userName,portrait,register}}`。
+- `token` = base64(AES(默认 key, `strToken|secret|dbSecret`))，24h 有效；客户端用
+  `crypto::token::decode_im_token` 解三段。
+- MQTT CONNECT password = `aes::encrypt(strToken, secret)` 原始密文字节（非 base64）。
+- 业务请求：`PUBLISH(topic, AESEncrypt(proto, secret), QoS1)`；响应在 PUBACK 尾包
+  `[errorCode 1B][AES(data, secret)]`。仅 `GETTOKEN` 用内置默认 key（user_key 传空串）；
+  响应体解密失败 -> `Auth(TokenExpired)`；非 0 errorCode -> `Server(u8)`。
+- 错误码文案（照抄 wf-cli-chat ERRORS 子集）：245 用户被封(blocked)、246 在对方黑名单(in black list)、
+  249 超时、250 频率超限、251 参数非法、253 不存在、254 未实现(not implement)。
+- MS ack（Batch C 用）：`code + BE64 messageId + BE64 timestamp`；本批次只记录格式，不实现。
+- 凭据纪律：测试凭据只从 `WF_TEST_MOBILE`/`WF_TEST_PASSWORD` 或 0600 文件读取；
+  缺省时用例打印提示后跳过；禁止 argv 传凭据、禁止硬编码、禁止写入仓库文件。

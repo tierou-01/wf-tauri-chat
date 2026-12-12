@@ -39,6 +39,8 @@ bytes = "1"
 futures = "0.3"
 
 [dev-dependencies]
+# WF-CUSTOM: T6 login_pwd 契约用例需要断言请求体字段与响应解析（无网络） [M1-B2]
+httpmock = "0.9"
 proptest = "1"
 tempfile = "3"
 tokio-test = "0.4"
@@ -65,6 +67,21 @@ path = "tests/contract/mqtt_frame.rs"
 [[test]]
 name = "contract_independent"
 path = "tests/contract/independent.rs"
+
+# WF-CUSTOM: T5 传输/会话状态机用例（进程内 mock broker） [M1-B1]
+[[test]]
+name = "mock_broker"
+path = "tests/mock_broker.rs"
+
+# WF-CUSTOM: T6 鉴权/连接编排契约用例 [M1-B2]
+[[test]]
+name = "contract_auth"
+path = "tests/contract/auth.rs"
+
+# WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
+[[test]]
+name = "live"
+path = "tests/live.rs"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

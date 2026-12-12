@@ -1,8 +1,10 @@
-// WF-CUSTOM: mqtt 模块入口（帧编解码纯函数层，禁 rumqttc） [M1-A2]
+// WF-CUSTOM: mqtt 模块入口（帧编解码纯函数层 + TCP 传输/会话状态机，禁 rumqttc） [M1-A2]
 // 为什么自研：野火 im-server 把 IM 响应塞进 PUBACK payload、把 ConnectAckPayload
 // 塞进 CONNACK 尾部，标准库会判 malformed 或丢响应体（见 im-server MqttEncoder.java）。
+pub mod client;
 pub mod codec;
 pub mod packet;
+pub mod transport;
 
 /// MQTT 帧层错误（文案不含任何机密值）
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -27,4 +29,11 @@ pub enum MqttError {
     ShortConnAck,
     #[error("ACK 包缺少 packetId")]
     ShortAck,
+    // WF-CUSTOM: T5 传输层错误（IO/超时/对端关闭），文案不含地址与凭据 [M1-B1]
+    #[error("TCP 传输错误: {0}")]
+    Io(String),
+    #[error("等待报文超时")]
+    Timeout,
+    #[error("连接已被对端关闭")]
+    Closed,
 }

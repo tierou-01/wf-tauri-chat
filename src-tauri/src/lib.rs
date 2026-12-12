@@ -7,3 +7,4 @@ pub mod im;
 pub mod ipc;
 pub mod mqtt;
 pub mod pb;
+pub mod store;
