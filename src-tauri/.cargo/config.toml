@@ -1,0 +1,5 @@
+# WF-CUSTOM: Rocky 10.2 + EPEL webkit2gtk4.1 2.54.3 构建于 gstreamer>=1.28（el10_4），
+# 本机 gst 1.26.7 缺 6 个新增函数符号（媒体路径），V1 无媒体功能——Linux 目标豁免
+# 共享库未定义符号以完成链接；Rocky 10.4 gst 1.28 落地后可移除本文件。详见 docs/proto-spec.md 同期记录。
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-Wl,--allow-shlib-undefined"]
