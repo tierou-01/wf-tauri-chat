@@ -346,9 +346,9 @@ async fn disconnect_emits_disconnected() {
     let event = next_event(&mut client, Duration::from_secs(1)).await;
     assert_eq!(event, Some(ClientEvent::Disconnected));
     assert!(!client.is_connected());
-    let frames = broker.received_frames();
+    // WF-CUSTOM: broker 任务与读循环并发调度，用有界等待而非立即断言 [B1]
     assert!(
-        frames.iter().any(|p| matches!(p, Packet::Disconnect)),
+        wait_frame(&broker, Duration::from_secs(1), |p| matches!(p, Packet::Disconnect)).await,
         "broker 应收到 DISCONNECT"
     );
 }
@@ -365,4 +365,298 @@ fn synthetic_token_is_decodable() {
     assert_eq!(decoded.str_token, "SYNTH-strToken");
     assert_eq!(decoded.secret, "SYNTH-secret");
     assert_eq!(decoded.db_secret, "SYNTH-db");
+}
+
+/// WF-CUSTOM: B1——连接存活中再次 connect()，旧读循环清理不得触碰新连接状态
+/// （Pending 表保留、无伪 Disconnected、无第二个 reconnect_loop）；顺带验证 B2 分配跳过占用 id。
+#[tokio::test]
+async fn reconnect_while_alive_keeps_new_state() {
+    let broker = MockBroker::start(BrokerConfig {
+        respond_puback: false,
+        ..BrokerConfig::default()
+    })
+    .await;
+    let mut opts = test_connect_opts(broker.addr(), vec![0x01]);
+    opts.publish_timeout = Duration::from_secs(10);
+    let mut client = MqttClient::new();
+    client.connect(opts.clone()).await.expect("首次 CONNECT");
+    let client = std::sync::Arc::new(client);
+    // 起一个 QoS1 publish（broker 不回 PUBACK），Pending 表保留 id=1
+    let publisher = std::sync::Arc::clone(&client);
+    let task = tokio::spawn(async move { publisher.publish("MP", b"req", 1).await });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while client.pending_count() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(client.pending_count(), 1, "Pending 表应保留 id=1");
+    task.abort();
+    let _ = task.await;
+    let mut client = match std::sync::Arc::try_unwrap(client) {
+        Ok(client) => client,
+        Err(_) => panic!("Arc 仍有其他引用"),
+    };
+    // 旧连接仍存活时再次 connect()
+    client.connect(opts.clone()).await.expect("再次 CONNECT");
+    assert!(client.is_connected());
+    assert_eq!(
+        client.pending_count(),
+        1,
+        "旧读循环清理不得清空新连接 Pending 表"
+    );
+    // 无伪 Disconnected 事件，且无幽灵 reconnect_loop：窗口放宽到 ≥2 倍第一档退避上限
+    // （1s * 1.2 * 2 = 2.4s），期间轮询 connect_count 并持续排空事件流 [B2/R6]
+    let mut saw_disconnected = false;
+    let mut saw_reconnecting = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2400);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(50), client.events().recv()).await {
+            Ok(Some(ClientEvent::Disconnected)) => {
+                saw_disconnected = true;
+                break;
+            }
+            Ok(Some(ClientEvent::Reconnecting { .. })) => {
+                saw_reconnecting = true;
+                break;
+            }
+            Ok(Some(_)) => continue,
+            _ => {}
+        }
+    }
+    assert!(!saw_disconnected, "旧读循环不得发伪 Disconnected");
+    assert!(!saw_reconnecting, "不得孵出幽灵 reconnect_loop");
+    assert_eq!(broker.connect_count(), 2, "不得孵出幽灵 reconnect_loop");
+    // B2：Pending 占用 id=1 时新分配跳过 1 -> 2
+    let _ = tokio::time::timeout(
+        Duration::from_millis(200),
+        client.publish("MP2", b"x", 1),
+    )
+    .await;
+    let ids: Vec<u16> = broker
+        .received_frames()
+        .iter()
+        .filter_map(|p| match p {
+            Packet::Publish(p) if p.topic == "MP2" => p.packet_id,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![2], "Pending 占用 id=1 时不得复用 1");
+}
+
+/// WF-CUSTOM: B3——CONNACK 类型不符错误文案只含报文类型名，不嵌整包 Debug
+#[tokio::test]
+async fn connack_wrong_packet_type_error_has_no_payload() {
+    let broker = MockBroker::start(BrokerConfig {
+        wrong_connack_packet: true,
+        ..BrokerConfig::default()
+    })
+    .await;
+    let mut client = MqttClient::new();
+    let err = client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect_err("类型不符应失败");
+    match err {
+        ImError::Protocol(msg) => {
+            assert_eq!(msg, "CONNACK 期望报文类型不符: PUBLISH");
+            assert!(!msg.contains("SYNTH-wrong"), "不得泄漏 topic: {msg}");
+            assert!(!msg.contains("222"), "不得泄漏 payload 字节: {msg}");
+        }
+        other => panic!("期望 Protocol，实际 {other:?}"),
+    }
+}
+
+/// WF-CUSTOM: B4——client 丢弃后后台任务在有限时间内退出（连接关闭、不再发 PINGREQ）
+#[tokio::test]
+async fn drop_stops_background_tasks() {
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let mut opts = test_connect_opts(broker.addr(), vec![0x01]);
+    opts.ping_interval = Duration::from_millis(40);
+    let mut client = MqttClient::new();
+    client.connect(opts).await.expect("CONNECT");
+    assert_eq!(broker.active_connections(), 1);
+    drop(client);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while broker.active_connections() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        broker.active_connections(),
+        0,
+        "drop 后读循环应退出并关闭连接"
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let pingreqs_before = broker
+        .received_frames()
+        .iter()
+        .filter(|p| matches!(p, Packet::PingReq))
+        .count();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pingreqs_after = broker
+        .received_frames()
+        .iter()
+        .filter(|p| matches!(p, Packet::PingReq))
+        .count();
+    assert_eq!(
+        pingreqs_after, pingreqs_before,
+        "drop 后 keepalive 不得继续发 PINGREQ"
+    );
+}
+
+/// WF-CUSTOM: B5——PINGRESP 计数差值判定：短窗口合并/迟到响应不得误判半开
+#[tokio::test]
+async fn keepalive_counts_pingresp_by_difference() {
+    let broker = MockBroker::start(BrokerConfig {
+        ping_resp_burst: 2,
+        ping_resp_delay_ms: 30,
+        ..BrokerConfig::default()
+    })
+    .await;
+    let mut opts = test_connect_opts(broker.addr(), vec![0x01]);
+    opts.ping_interval = Duration::from_millis(40);
+    let mut client = MqttClient::new();
+    client.connect(opts).await.expect("CONNECT");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(client.is_connected(), "PINGRESP 合并/迟到不得误判半开");
+    assert_eq!(broker.connect_count(), 1, "不得触发重连");
+}
+
+/// WF-CUSTOM: R1——旧连接 keepalive 处于 wait_resp 窗口时建立新连接，
+/// 旧 keepalive 超时（misses>=2）不得误杀新连接（Pending 保留、无伪 Disconnected） [B2/R1]
+#[tokio::test]
+async fn stale_keepalive_timeout_does_not_kill_new_connection() {
+    // 旧连接 broker：不回 PINGRESP，让旧 keepalive 累积 miss 并进入 wait_resp 窗口
+    let old_broker = MockBroker::start(BrokerConfig {
+        respond_ping: false,
+        respond_puback: false,
+        ..BrokerConfig::default()
+    })
+    .await;
+    // 新连接 broker：正常回 PINGRESP，仅用于确认新连接存活
+    let new_broker = MockBroker::start(BrokerConfig {
+        respond_ping: true,
+        respond_puback: false,
+        ..BrokerConfig::default()
+    })
+    .await;
+    let mut old_opts = test_connect_opts(old_broker.addr(), vec![0x01]);
+    old_opts.ping_interval = Duration::from_millis(200);
+    old_opts.publish_timeout = Duration::from_secs(10);
+    let mut client = MqttClient::new();
+    client.connect(old_opts).await.expect("旧连接 CONNECT");
+    // 等到第 2 个 PINGREQ：此时旧 keepalive 已累积 1 次 miss 并处于 wait_resp 窗口
+    assert!(
+        wait_frame(&old_broker, Duration::from_secs(2), |p| matches!(p, Packet::PingReq)).await,
+        "旧连接应发出首个 PINGREQ"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while old_broker
+        .received_frames()
+        .iter()
+        .filter(|p| matches!(p, Packet::PingReq))
+        .count()
+        < 2
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        old_broker
+            .received_frames()
+            .iter()
+            .filter(|p| matches!(p, Packet::PingReq))
+            .count()
+            >= 2,
+        "旧 keepalive 应进入第二次 wait_resp 窗口"
+    );
+    // 旧 keepalive 仍在 wait_resp 窗口时建立新连接（指向新 broker）
+    let mut new_opts = test_connect_opts(new_broker.addr(), vec![0x01]);
+    new_opts.ping_interval = Duration::from_millis(200);
+    new_opts.publish_timeout = Duration::from_secs(10);
+    client.connect(new_opts).await.expect("新连接 CONNECT");
+    assert!(client.is_connected());
+    // 新连接上挂一个 QoS1 publish（broker 不回 PUBACK），Pending 保留
+    let client = std::sync::Arc::new(client);
+    let publisher = std::sync::Arc::clone(&client);
+    let task = tokio::spawn(async move { publisher.publish("MP", b"req", 1).await });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while client.pending_count() == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(client.pending_count(), 1, "新连接 Pending 应保留 id=1");
+    // 等过旧 keepalive 的 wait_resp 超时（misses>=2）窗口
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(client.is_connected(), "旧 keepalive 超时不得误杀新连接");
+    assert_eq!(
+        client.pending_count(),
+        1,
+        "旧 keepalive 不得清空新连接 Pending"
+    );
+    assert_eq!(new_broker.connect_count(), 1, "不得触发重连");
+    task.abort();
+    let _ = task.await;
+    let mut client = match std::sync::Arc::try_unwrap(client) {
+        Ok(client) => client,
+        Err(_) => panic!("Arc 仍有其他引用"),
+    };
+    // 无伪 Disconnected（事件已缓冲，排空即可）
+    let mut saw_disconnected = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(50), client.events().recv()).await {
+            Ok(Some(ClientEvent::Disconnected)) => {
+                saw_disconnected = true;
+                break;
+            }
+            Ok(Some(_)) => continue,
+            _ => {}
+        }
+    }
+    assert!(!saw_disconnected, "旧 keepalive 不得发伪 Disconnected");
+}
+
+/// WF-CUSTOM: R3——并发 publish 的 packetId 分配与 Pending insert 同临界区，
+/// 压力循环下无重复 packetId、无误导性 Err [B2/R3]
+#[tokio::test]
+async fn concurrent_publish_allocates_unique_packet_ids() {
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let mut client = MqttClient::new();
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
+    let client = std::sync::Arc::new(client);
+    let tasks = 8usize;
+    let rounds = 20usize;
+    let mut handles = Vec::new();
+    for t in 0..tasks {
+        let c = std::sync::Arc::clone(&client);
+        handles.push(tokio::spawn(async move {
+            for r in 0..rounds {
+                let payload = format!("{t}-{r}");
+                c.publish("MP", payload.as_bytes(), 1)
+                    .await
+                    .map_err(|e| format!("task={t} round={r} err={e:?}"))?;
+            }
+            Ok::<(), String>(())
+        }));
+    }
+    for h in handles {
+        h.await
+            .expect("并发 publish 任务不应 panic")
+            .expect("并发 publish 不应返回 Err");
+    }
+    assert_eq!(client.pending_count(), 0, "全部 PUBACK 后 Pending 应清空");
+    let ids: Vec<u16> = broker
+        .received_frames()
+        .iter()
+        .filter_map(|p| match p {
+            Packet::Publish(p) if p.topic == "MP" => p.packet_id,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), tasks * rounds, "broker 应收到全部 PUBLISH");
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "packetId 不得重复");
 }

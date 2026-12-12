@@ -20,7 +20,7 @@ pub struct Will {
 }
 
 /// CONNECT 报文
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Connect {
     pub client_id: String,
     pub username: Option<String>,
@@ -29,6 +29,20 @@ pub struct Connect {
     pub keepalive: u16,
     pub clean_session: bool,
     pub will: Option<Will>,
+}
+
+impl std::fmt::Debug for Connect {
+    /// WF-CUSTOM: 手写脱敏 Debug，password 固定 "***"，避免 {:?} 泄漏 AES 密文字节 [B3]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connect")
+            .field("client_id", &self.client_id)
+            .field("username", &self.username)
+            .field("password", &"***")
+            .field("keepalive", &self.keepalive)
+            .field("clean_session", &self.clean_session)
+            .field("will", &self.will)
+            .finish()
+    }
 }
 
 /// CONNACK 报文（保留野火尾包）
@@ -117,6 +131,28 @@ pub enum Packet {
     PingReq,
     PingResp,
     Disconnect,
+}
+
+impl Packet {
+    /// 报文类型名（错误文案只用类型名，避免整包 Debug 泄漏 payload/凭据） [B3]
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Packet::Connect(_) => "CONNECT",
+            Packet::ConnAck(_) => "CONNACK",
+            Packet::Publish(_) => "PUBLISH",
+            Packet::PubAck(_) => "PUBACK",
+            Packet::PubRec(_) => "PUBREC",
+            Packet::PubRel(_) => "PUBREL",
+            Packet::PubComp(_) => "PUBCOMP",
+            Packet::Subscribe(_) => "SUBSCRIBE",
+            Packet::SubAck(_) => "SUBACK",
+            Packet::Unsubscribe(_) => "UNSUBSCRIBE",
+            Packet::UnsubAck(_) => "UNSUBACK",
+            Packet::PingReq => "PINGREQ",
+            Packet::PingResp => "PINGRESP",
+            Packet::Disconnect => "DISCONNECT",
+        }
+    }
 }
 
 /// 编码一个完整帧（header + 剩余长度 + body）
@@ -276,10 +312,22 @@ impl PacketIdAllocator {
         Self { next: 1 }
     }
 
-    pub fn next_id(&mut self) -> u16 {
-        let id = self.next;
-        self.next = if self.next >= 0xffff { 1 } else { self.next + 1 };
-        id
+    /// 分配 packetId：回绕扫描并跳过 `in_use` 判定为占用的 id（如 Pending 表中未完成
+    /// PUBACK 的 id）；1..=0xffff 全部占用时返回 `MqttError::PacketIdExhausted`。 [B2]
+    pub fn next_id<F>(&mut self, in_use: F) -> Result<u16, MqttError>
+    where
+        F: Fn(u16) -> bool,
+    {
+        let mut candidate = self.next;
+        for _ in 0..0xffff {
+            let id = candidate;
+            candidate = if candidate >= 0xffff { 1 } else { candidate + 1 };
+            if !in_use(id) {
+                self.next = candidate;
+                return Ok(id);
+            }
+        }
+        Err(MqttError::PacketIdExhausted)
     }
 }
 

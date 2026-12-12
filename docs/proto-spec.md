@@ -111,3 +111,38 @@
 - MS ack（Batch C 用）：`code + BE64 messageId + BE64 timestamp`；本批次只记录格式，不实现。
 - 凭据纪律：测试凭据只从 `WF_TEST_MOBILE`/`WF_TEST_PASSWORD` 或 0600 文件读取；
   缺省时用例打印提示后跳过；禁止 argv 传凭据、禁止硬编码、禁止写入仓库文件。
+
+## 9. CONNACK 返回码取证结论（Batch B 修复补充）
+
+> 取证来源（只读）：`im-server/broker/src/main/java/io/moquette/spi/impl/ProtocolProcessor.java`
+> 与 `MemorySessionStore.java`；行号为基线 25fab58 对应源码。
+
+| code | 语义 | 发送点 |
+|---|---|---|
+| 1 | 协议版本不支持 | `ProtocolProcessor.java` L192（`CONNECTION_REFUSED_UNACCEPTABLE_PROTOCOL_VERSION`） |
+| 2 | **混合语义**：空 clientId 与用户被封共用同一码 | 空 clientId：L201；用户被封：`failedBlocked` L478（由 `login()` L331 的 `UserStatus.Forbidden` 分支触发） |
+| 3 | 服务不可用 | 社区版无发送点 |
+| 4 | 凭据错误（密码解密失败/未提供密码/authenticator 拒绝/未提供 username） | L483（`failedCredentials`），调用点 L364、L388、L394、L401 |
+| 5 | 未授权 | 社区版无发送点 |
+| 6 | 客户端标识未授权 | 社区版无发送点 |
+| 7 | **混合语义**：会话不存在 / 密钥不匹配 / 被踢下线 | L488（`failedNoSession`）；`MemorySessionStore.java` L526-560 的 `loadActiveSession` 返回 `KICKED_OFF` 或 `SECRECT_KEY_MISMATCH` |
+| 8 | APK 签名不匹配（Android/APad 平台） | L493（`failedBadSignature`） |
+
+- 3/5/6 在社区版没有发送点，客户端映射到 `Protocol`/`Transport` 仅为防御性兜底。
+- 被踢下线的**精确**识别不走 CONNACK 7，而是走 ROFL topic（Batch C 实现）。
+
+## 10. code 2 混合语义的映射现状与后续可选项
+
+- 现状：`map_connack_code(2)` -> `ImError::Protocol("CONNACK 拒绝码 2")`。由于 code 2 同时承载
+  「空 clientId」与「账号被封」，本客户端当前**丢失账号被封语义**（只报协议错误）。
+- 后续可选项（Batch C 评估）：新增 `AuthError::Blocked`，在 code 2 且 clientId 非空时映射为
+  `Auth(Blocked)`；空 clientId 属本地构造错误，应在 CONNECT 前拦截，不必依赖服务端码。
+- 在未引入 `AuthError::Blocked` 前，上层不得把 code 2 当作可重试错误（重试会持续被拒）。
+
+## 11. M1 AES 部署约束
+
+- M1 仅支持 **AES-128** 部署（社区版默认 `encrypt.use_aes256=false`，keyLen=16）。
+- 服务端开启 `use_aes256=true` 时，客户端需接线 `aes::set_key_len(32)`（当前 `crypto::aes`
+  已具备该开关与 AES-256 分支，但 M1 未在启动路径接线）；留待后续批次。
+- 未接线时若服务端为 AES-256，token 解密与 CONNECT password 均会失败（表现为
+  `Auth(TokenExpired)` 或 CONNACK 4），属部署配置不匹配，不是协议缺陷。

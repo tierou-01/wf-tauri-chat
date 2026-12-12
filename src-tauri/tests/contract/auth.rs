@@ -9,7 +9,7 @@ use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{build_connect_password, login_pwd, LoginResult};
+use wf_tauri_chat_lib::im::auth::{build_connect_password, build_connect_password_at, login_pwd, LoginResult};
 use wf_tauri_chat_lib::im::error::{server_message, AuthError, ImError};
 use wf_tauri_chat_lib::im::session::{ImSession, GETTOKEN_TOPIC};
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
@@ -134,15 +134,56 @@ fn build_connect_password_matches_aes_encrypt() {
         secret: "SYNTH-secret".to_string(),
         db_secret: String::new(),
     };
-    let hour = aes::current_hour();
-    let password = build_connect_password(&token);
+    // WF-CUSTOM: 固定 hour 注入，消除小时翻转窗口的断言跳过 [B7]
+    let hour = 12_345u32;
+    let password = build_connect_password_at(&token, hour);
     let expected = aes::encrypt(token.str_token.as_bytes(), &token.secret, hour);
-    if aes::current_hour() == hour {
-        assert_eq!(password, expected, "password 必须是原始密文字节");
-    }
-    let plain = aes::decrypt(&password, &token.secret, aes::current_hour(), true)
-        .expect("password 应可解密");
+    assert_eq!(password, expected, "password 必须是原始密文字节");
+    let plain = aes::decrypt(&password, &token.secret, hour, true).expect("password 应可解密");
     assert_eq!(plain, token.str_token.as_bytes());
+    // 默认入口仍取当前 hour：check_time 允许 ±24h，可解回
+    let password_now = build_connect_password(&token);
+    let plain_now = aes::decrypt(&password_now, &token.secret, aes::current_hour(), true)
+        .expect("默认入口 password 应可解密");
+    assert_eq!(plain_now, token.str_token.as_bytes());
+}
+
+/// WF-CUSTOM: Debug 短值整体打码（ImToken.str_token <=6、Cred.mobile <=3） [B10]
+#[test]
+fn debug_masks_short_values_entirely() {
+    let short_token = ImToken {
+        str_token: "abc".to_string(),
+        secret: "SYNTH-secret".to_string(),
+        db_secret: String::new(),
+    };
+    let dbg = format!("{short_token:?}");
+    assert!(dbg.contains("***"), "短 str_token 应整体打码: {dbg}");
+    assert!(!dbg.contains("abc"), "短 str_token 不得显示前缀: {dbg}");
+
+    let boundary_token = ImToken {
+        str_token: "abcdef".to_string(),
+        secret: "SYNTH-secret".to_string(),
+        db_secret: String::new(),
+    };
+    let dbg = format!("{boundary_token:?}");
+    assert!(!dbg.contains("abcdef"), "长度 6 也应整体打码: {dbg}");
+
+    let long_token = ImToken {
+        str_token: "abcdefg".to_string(),
+        secret: "SYNTH-secret".to_string(),
+        db_secret: String::new(),
+    };
+    let dbg = format!("{long_token:?}");
+    assert!(dbg.contains("abcdef..."), "长度 >6 显示前 6 字符: {dbg}");
+
+    let short_cred = Cred::new("138", "SYNTH-password", "SYNTH-client");
+    let dbg = format!("{short_cred:?}");
+    assert!(dbg.contains("***"), "短 mobile 应整体打码: {dbg}");
+    assert!(!dbg.contains("138"), "短 mobile 不得显示前缀: {dbg}");
+
+    let boundary_cred = Cred::new("1380", "SYNTH-password", "SYNTH-client");
+    let dbg = format!("{boundary_cred:?}");
+    assert!(dbg.contains("138***"), "长度 >3 显示前 3 位: {dbg}");
 }
 
 /// request：PUBLISH(topic, AESEncrypt(proto,secret), QoS1) 与 PUBACK 尾包 [code][AES] 配对

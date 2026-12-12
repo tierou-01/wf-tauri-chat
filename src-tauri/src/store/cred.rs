@@ -22,10 +22,15 @@ impl Cred {
 
 impl fmt::Debug for Cred {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // mobile 只保留前 3 位；password 固定 "***"；client_id 非机密可显示
-        let prefix: String = self.mobile.chars().take(3).collect();
+        // WF-CUSTOM: mobile 长度 <= 3 时整体打码（不显示前缀）；否则只保留前 3 位；
+        // password 固定 "***"；client_id 非机密可显示 [B10]
+        let shown = if self.mobile.chars().count() <= 3 {
+            "***".to_string()
+        } else {
+            format!("{}***", self.mobile.chars().take(3).collect::<String>())
+        };
         f.debug_struct("Cred")
-            .field("mobile", &format!("{prefix}***"))
+            .field("mobile", &shown)
             .field("password", &"***")
             .field("client_id", &self.client_id)
             .finish()

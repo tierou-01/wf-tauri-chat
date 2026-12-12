@@ -17,10 +17,14 @@ pub struct ImToken {
 
 impl std::fmt::Debug for ImToken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // str_token 只显示前 6 字符 + "..."；secret/db_secret 固定 "***"
-        let prefix: String = self.str_token.chars().take(6).collect();
+        // WF-CUSTOM: str_token 长度 <= 6 时整体打码（不显示前缀）；否则只显示前 6 字符 + "..." [B10]
+        let shown = if self.str_token.chars().count() <= 6 {
+            "***".to_string()
+        } else {
+            format!("{}...", self.str_token.chars().take(6).collect::<String>())
+        };
         f.debug_struct("ImToken")
-            .field("str_token", &format!("{prefix}..."))
+            .field("str_token", &shown)
             .field("secret", &"***")
             .field("db_secret", &"***")
             .finish()

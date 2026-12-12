@@ -1,5 +1,7 @@
 // WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑）；凭据只从 WF_TEST_* 环境变量或 0600 文件读取 [M1-B1]
 // 凭据纪律：不打印 token/secret/password；缺省凭据时打印提示后直接 return Ok 跳过。
+// WF-CUSTOM: 并行安全——两条用例的 clientId 各带用例名后缀（smoke/session），
+// 避免同 clientId 互踢；仍建议 --test-threads=1 以隔离服务端会话状态 [B8]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -88,7 +90,8 @@ async fn live_connect_smoke() {
         eprintln!("跳过 live_connect_smoke：未设置 WF_IM_HOST");
         return;
     };
-    let client_id = format!("wftauri-{}-live", std::process::id());
+    // WF-CUSTOM: clientId 带用例名后缀，避免与 live_login_connect 同 clientId 互踢 [B8]
+    let client_id = format!("wftauri-{}-smoke", std::process::id());
     let cred = Cred::new(mobile, password, client_id);
     let login = login_pwd(&cfg, &cred).await.expect("登录失败");
     let password_bytes = build_connect_password(&login.im_token);
@@ -123,7 +126,8 @@ async fn live_login_connect() {
         eprintln!("跳过 live_login_connect：未设置 WF_IM_HOST");
         return;
     };
-    let client_id = format!("wftauri-{}-live", std::process::id());
+    // WF-CUSTOM: clientId 带用例名后缀，避免与 live_connect_smoke 同 clientId 互踢 [B8]
+    let client_id = format!("wftauri-{}-session", std::process::id());
     let cred = Cred::new(mobile, password, client_id);
     let session = ImSession::connect(&cfg, &cred).await.expect("登录+连接失败");
     assert_eq!(session.conn_ack().code, 0, "CONNACK 返回码必须为 0");

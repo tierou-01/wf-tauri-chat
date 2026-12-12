@@ -133,5 +133,10 @@ pub async fn login_pwd(cfg: &Config, cred: &Cred) -> Result<LoginResult, ImError
 
 /// MQTT CONNECT password：AESEncrypt(strToken, secret) 原始密文字节（非 base64）。
 pub fn build_connect_password(token: &ImToken) -> Vec<u8> {
-    aes::encrypt(token.str_token.as_bytes(), &token.secret, aes::current_hour())
+    build_connect_password_at(token, aes::current_hour())
+}
+
+/// WF-CUSTOM: 可注入 now_hour 的变体（固定时钟/测试用），消除小时翻转窗口的断言跳过 [B7]
+pub fn build_connect_password_at(token: &ImToken, now_hour: u32) -> Vec<u8> {
+    aes::encrypt(token.str_token.as_bytes(), &token.secret, now_hour)
 }

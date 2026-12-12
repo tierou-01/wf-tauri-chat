@@ -242,11 +242,52 @@ fn publish_qos1_flags() {
 fn packet_id_wraps_after_ffff() {
     let mut alloc = PacketIdAllocator::new();
     for expected in 1u16..=0xfffe {
-        assert_eq!(alloc.next_id(), expected);
+        assert_eq!(alloc.next_id(|_| false).expect("分配"), expected);
     }
-    assert_eq!(alloc.next_id(), 0xffff);
-    assert_eq!(alloc.next_id(), 1, "0xffff 之后回绕到 1");
-    assert_eq!(alloc.next_id(), 2);
+    assert_eq!(alloc.next_id(|_| false).expect("分配"), 0xffff);
+    assert_eq!(alloc.next_id(|_| false).expect("分配"), 1, "0xffff 之后回绕到 1");
+    assert_eq!(alloc.next_id(|_| false).expect("分配"), 2);
+}
+
+/// WF-CUSTOM: 分配跳过 Pending 占用 id（回绕扫描），表满返回 PacketIdExhausted [B2]
+#[test]
+fn packet_id_skips_in_use_and_reports_exhaustion() {
+    let mut alloc = PacketIdAllocator::new();
+    // 1 被 Pending 占用 -> 跳过到 2
+    let id = alloc.next_id(|id| id == 1).expect("应跳过占用 id");
+    assert_eq!(id, 2);
+    // 回绕后 1 仍占用 -> 跳过到 2（2 未被占用）
+    let mut alloc = PacketIdAllocator::new();
+    for _ in 0..0xffff {
+        alloc.next_id(|_| false).expect("分配");
+    }
+    // 此时 next 已回绕到 1；1 占用 -> 应跳过到 2
+    assert_eq!(alloc.next_id(|id| id == 1).expect("回绕后跳过"), 2);
+    // 表满：1..=0xffff 全部占用 -> 报错
+    assert_eq!(
+        PacketIdAllocator::new().next_id(|_| true),
+        Err(MqttError::PacketIdExhausted)
+    );
+}
+
+/// WF-CUSTOM: Packet::Connect Debug 脱敏 password，错误文案只用报文类型名 [B3]
+#[test]
+fn connect_debug_redacts_password_and_type_name_is_stable() {
+    let connect = Connect {
+        client_id: "SYNTH-client".to_string(),
+        username: Some("SYNTH-user".to_string()),
+        password: Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
+        keepalive: 120,
+        clean_session: true,
+        will: None,
+    };
+    let dbg = format!("{:?}", Packet::Connect(connect.clone()));
+    assert!(dbg.contains("***"), "password 应显示 ***: {dbg}");
+    assert!(!dbg.contains("222"), "password 字节不得出现: {dbg}");
+    assert!(!dbg.contains("173"), "password 字节不得出现: {dbg}");
+    assert!(dbg.contains("SYNTH-client"), "client_id 非机密可显示: {dbg}");
+    assert_eq!(Packet::Connect(connect).type_name(), "CONNECT");
+    assert_eq!(Packet::ConnAck(ConnAck { ack_flags: 0, code: 0, payload: Vec::new() }).type_name(), "CONNACK");
 }
 
 /// 粘包：一次 push 两个帧 -> 两个结果

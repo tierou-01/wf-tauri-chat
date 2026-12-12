@@ -16,7 +16,7 @@ pub enum AuthError {
 /// IM 层统一错误（冻结签名 §3）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImError {
-    /// TCP/HTTP 传输错误（文案不含地址与凭据）
+    /// TCP/HTTP 传输错误（文案不含凭据；可含配置面 URL，如 reqwest 错误 Display） [B11]
     Transport(String),
     /// 协议/格式错误
     Protocol(String),

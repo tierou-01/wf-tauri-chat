@@ -27,8 +27,14 @@ pub struct BrokerConfig {
     pub puback_extra: Vec<u8>,
     /// 是否回 PINGRESP（false 用于半开判定用例）
     pub respond_ping: bool,
+    /// 每个 PINGREQ 回几个 PINGRESP（>1 用于 watch 合并计数用例） [B5]
+    pub ping_resp_burst: usize,
+    /// PINGRESP 延迟（毫秒，用于迟到响应计数用例） [B5]
+    pub ping_resp_delay_ms: u64,
     /// CONNACK 后立即直投的 PUBLISH（topic, payload）
     pub server_publishes: Vec<(String, Vec<u8>)>,
+    /// 收到 CONNECT 后回一个 PUBLISH 而非 CONNACK（用于类型不符错误文案用例） [B3]
+    pub wrong_connack_packet: bool,
 }
 
 impl Default for BrokerConfig {
@@ -40,7 +46,10 @@ impl Default for BrokerConfig {
             respond_puback: true,
             puback_extra: Vec::new(),
             respond_ping: true,
+            ping_resp_burst: 1,
+            ping_resp_delay_ms: 0,
             server_publishes: Vec::new(),
+            wrong_connack_packet: false,
         }
     }
 }
@@ -51,6 +60,8 @@ pub struct MockBroker {
     received: Arc<Mutex<Vec<Packet>>>,
     #[allow(dead_code)]
     connect_count: Arc<Mutex<usize>>,
+    /// 当前活跃连接数（用于断言 drop 后后台任务退出） [B4]
+    active: Arc<Mutex<usize>>,
 }
 
 impl MockBroker {
@@ -59,9 +70,11 @@ impl MockBroker {
         let addr = listener.local_addr().expect("mock broker addr");
         let received = Arc::new(Mutex::new(Vec::new()));
         let connect_count = Arc::new(Mutex::new(0usize));
+        let active = Arc::new(Mutex::new(0usize));
         let cfg = Arc::new(config);
         let recv = received.clone();
         let count = connect_count.clone();
+        let active_count = active.clone();
         tokio::spawn(async move {
             loop {
                 let accepted = listener.accept().await;
@@ -72,15 +85,25 @@ impl MockBroker {
                 if let Ok(mut guard) = count.lock() {
                     *guard += 1;
                 }
+                if let Ok(mut guard) = active_count.lock() {
+                    *guard += 1;
+                }
                 let cfg = cfg.clone();
                 let recv = recv.clone();
-                tokio::spawn(handle_connection(stream, cfg, recv));
+                let active_count = active_count.clone();
+                tokio::spawn(async move {
+                    handle_connection(stream, cfg, recv).await;
+                    if let Ok(mut guard) = active_count.lock() {
+                        *guard = guard.saturating_sub(1);
+                    }
+                });
             }
         });
         Self {
             addr,
             received,
             connect_count,
+            active,
         }
     }
 
@@ -95,6 +118,11 @@ impl MockBroker {
     #[allow(dead_code)]
     pub fn connect_count(&self) -> usize {
         self.connect_count.lock().map(|v| *v).unwrap_or(0)
+    }
+
+    /// 当前活跃连接数（连接处理任务退出后递减） [B4]
+    pub fn active_connections(&self) -> usize {
+        self.active.lock().map(|v| *v).unwrap_or(0)
     }
 }
 
@@ -123,6 +151,19 @@ async fn handle_connection(
             match packet {
                 Packet::Connect(_) => {
                     if !cfg.send_connack {
+                        continue;
+                    }
+                    // WF-CUSTOM: 回 PUBLISH 而非 CONNACK，用于「期望报文类型不符」错误文案用例 [B3]
+                    if cfg.wrong_connack_packet {
+                        let wrong = Packet::Publish(Publish {
+                            topic: "SYNTH-wrong".to_string(),
+                            packet_id: None,
+                            payload: vec![0xDE, 0xAD],
+                            qos: 0,
+                            dup: false,
+                            retain: false,
+                        });
+                        let _ = write.write_all(&encode(&wrong)).await;
                         continue;
                     }
                     let ack = Packet::ConnAck(ConnAck {
@@ -156,7 +197,13 @@ async fn handle_connection(
                 }
                 Packet::PingReq => {
                     if cfg.respond_ping {
-                        let _ = write.write_all(&encode(&Packet::PingResp)).await;
+                        // WF-CUSTOM: 支持延迟与多包 PINGRESP，用于 watch 合并计数用例 [B5]
+                        if cfg.ping_resp_delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(cfg.ping_resp_delay_ms)).await;
+                        }
+                        for _ in 0..cfg.ping_resp_burst.max(1) {
+                            let _ = write.write_all(&encode(&Packet::PingResp)).await;
+                        }
                     }
                 }
                 Packet::Disconnect => break,

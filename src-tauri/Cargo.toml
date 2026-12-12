@@ -78,6 +78,11 @@ path = "tests/mock_broker.rs"
 name = "contract_auth"
 path = "tests/contract/auth.rs"
 
+# WF-CUSTOM: Batch B tester 独立验证补充用例（9 方向） [2026-12]
+[[test]]
+name = "contract_b2_independent"
+path = "tests/contract/b2_independent.rs"
+
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]
 name = "live"

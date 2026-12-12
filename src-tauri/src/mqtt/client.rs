@@ -127,8 +127,12 @@ struct ClientInner {
     reconnecting: AtomicBool,
     pingresp_count: AtomicU32,
     read_polls: AtomicU64,
-    /// 连接代次：每次 establish 递增，旧 keepalive 任务据此退出（防重连后双 PING）
+    /// 连接代次：每次 establish 递增，旧 keepalive/读循环据此退出（防重连后双 PING/误清理）
     generation: AtomicU64,
+    /// 读循环退出通知（已完成退出的代次，单调递增），connect() 据此等待旧读循环收尾 [B1]
+    read_done_tx: watch::Sender<u64>,
+    /// shutdown 唤醒信号（计数递增）：唤醒退避睡眠中的 reconnect_loop 与 keepalive [B1/B4]
+    shutdown_tx: watch::Sender<u64>,
     close_tx: watch::Sender<bool>,
     pingresp_tx: watch::Sender<u32>,
 }
@@ -173,24 +177,55 @@ impl ClientInner {
                 .map_err(map_mqtt)?;
             let ack = match packet {
                 Packet::ConnAck(ack) => ack,
+                // WF-CUSTOM: 错误文案只含报文类型名，不嵌整包 Debug（防 payload/凭据泄漏） [B3]
                 other => {
                     return Err(ImError::Protocol(format!(
-                        "CONNACK 期望报文类型不符: {other:?}"
+                        "CONNACK 期望报文类型不符: {}",
+                        other.type_name()
                     )))
                 }
             };
             if ack.code != 0 {
                 return Err(map_connack_code(ack.code));
             }
+            // WF-CUSTOM: 代次先递增再替换写半——旧读循环在写半替换后退出时，守卫已能识别
+            // 「新连接已建立」，不得清理新连接状态 [B1]
+            let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
             *inner.writer.lock().await = Some(writer);
             inner.connected.store(true, Ordering::SeqCst);
             // 新连接从「未关闭」状态开始（watch 值复位，避免上一连接的关闭信号误杀新读循环）
             let _ = inner.close_tx.send_replace(false);
-            let generation = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            tokio::spawn(read_loop(inner.clone(), reader));
+            tokio::spawn(read_loop(inner.clone(), reader, generation));
             tokio::spawn(keepalive_loop(inner.clone(), generation));
             Ok(ack)
         })
+    }
+
+    /// 等待旧 reconnect_loop 退出（shutdown 已置位并广播唤醒）；有界等待，
+    /// 超时后仍由代次守卫兜底，不阻塞显式 connect()。 [B1]
+    async fn wait_reconnect_idle(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while self.reconnecting.load(Ordering::SeqCst) {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// 等待代次 <= generation 的旧读循环退出（有界等待；超时由代次守卫兜底）。 [B1]
+    async fn wait_read_loop_done(&self, generation: u64) {
+        let mut rx = self.read_done_tx.subscribe();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if *rx.borrow() >= generation {
+                return;
+            }
+            match tokio::time::timeout_at(deadline, rx.changed()).await {
+                Ok(Ok(())) => continue,
+                _ => return,
+            }
+        }
     }
 }
 
@@ -215,9 +250,14 @@ fn map_mqtt(err: MqttError) -> ImError {
 }
 
 /// 读循环：await 读帧（无数据不空转），分发 PUBACK/PUBLISH/PINGRESP。
-async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader) {
+/// 退出时以自身代次做守卫：新连接已建立时不得触碰新连接状态。 [B1]
+async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader, generation: u64) {
     let mut close_rx = inner.close_tx.subscribe();
     loop {
+        // WF-CUSTOM: 订阅可能晚于关闭信号（任务尚未被调度），先看当前值再等变更 [B1/B4]
+        if *close_rx.borrow() {
+            break;
+        }
         tokio::select! {
             changed = close_rx.changed() => {
                 if changed.is_err() || *close_rx.borrow() {
@@ -253,12 +293,35 @@ async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader) {
             }
         }
     }
+    // 通知 connect()：本代次读循环已退出（单调递增，供有界等待）
+    let _ = inner.read_done_tx.send_if_modified(|v| {
+        if generation > *v {
+            *v = generation;
+            true
+        } else {
+            false
+        }
+    });
+    // WF-CUSTOM: 代次守卫——旧连接存活时再次 connect()，旧读循环不得误置 connected、
+    // 清空新连接 Pending 表、发伪 Disconnected 或孵出幽灵 reconnect_loop [B1]
+    if inner.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    // WF-CUSTOM: TOCTOU 二次校验——load 与动作之间可能已有新 connect() 递增代次，
+    // 置 connected=false 前再确认仍是本代次 [B2/R2]
+    if inner.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
     inner.connected.store(false, Ordering::SeqCst);
     // 连接断开：丢弃 Pending 表项（oneshot Sender drop -> 等待方收到 Err）
     if let Ok(mut map) = inner.pending.lock() {
         map.clear();
     }
     let _ = inner.events_tx.send(ClientEvent::Disconnected);
+    // WF-CUSTOM: spawn 前再校验代次，防止旧读循环在新连接建立后孵出幽灵 reconnect_loop [B2/R2]
+    if inner.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
     if !inner.shutdown.load(Ordering::SeqCst)
         && !inner.reconnecting.swap(true, Ordering::SeqCst)
     {
@@ -268,6 +331,8 @@ async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader) {
 
 /// 重连循环：1,2,4,8,16,30s ±20% 抖动，最多 max_reconnect_attempts 次。
 async fn reconnect_loop(inner: Arc<ClientInner>) {
+    // WF-CUSTOM: shutdown 广播可立即唤醒退避睡眠，connect()/disconnect()/Drop 不必等满退避 [B1/B4]
+    let mut shutdown_rx = inner.shutdown_tx.subscribe();
     let mut attempt = 0u32;
     loop {
         if inner.shutdown.load(Ordering::SeqCst) {
@@ -279,7 +344,16 @@ async fn reconnect_loop(inner: Arc<ClientInner>) {
             attempt,
             delay_ms: delay.as_millis() as u64,
         });
-        tokio::time::sleep(delay).await;
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || inner.shutdown.load(Ordering::SeqCst) {
+                    inner.reconnecting.store(false, Ordering::SeqCst);
+                    return;
+                }
+                continue;
+            }
+        }
         if inner.shutdown.load(Ordering::SeqCst) {
             inner.reconnecting.store(false, Ordering::SeqCst);
             return;
@@ -312,9 +386,24 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
         None => return,
     };
     let mut pingresp_rx = inner.pingresp_tx.subscribe();
+    let mut shutdown_rx = inner.shutdown_tx.subscribe();
+    // WF-CUSTOM: 记录上次读取的 PINGRESP 计数，用差值判定响应（watch 短窗口合并不会多记 miss） [B5]
+    let mut last_seen = *pingresp_rx.borrow_and_update();
     let mut misses = 0u32;
     loop {
-        tokio::time::sleep(interval).await;
+        // WF-CUSTOM: 订阅可能晚于 shutdown 广播，先看当前状态再等变更 [B4]
+        if inner.shutdown.load(Ordering::SeqCst) {
+            return;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {}
+            changed = shutdown_rx.changed() => {
+                if changed.is_err() || inner.shutdown.load(Ordering::SeqCst) {
+                    return;
+                }
+                continue;
+            }
+        }
         // 重连后旧 keepalive 任务必须退出，避免双 PINGREQ / 双半开判定
         if inner.generation.load(Ordering::SeqCst) != generation {
             return;
@@ -323,11 +412,17 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
             return;
         }
         {
+            // WF-CUSTOM: 代次检查与 writer.lock 之间若重连完成，旧 keepalive 会在新连接上多发
+            // 一个 PINGREQ；新连接有 PINGRESP 兜底，属无害冗余，不额外加锁 [B2/R1]
             let mut guard = inner.writer.lock().await;
             match guard.as_mut() {
                 Some(writer) => {
                     if writer.write_packet(&Packet::PingReq).await.is_err() {
                         drop(guard);
+                        // WF-CUSTOM: 代次守卫——写失败可能发生在重连之后，旧 keepalive 不得误置新连接状态 [B2/R1]
+                        if inner.generation.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
                         inner.connected.store(false, Ordering::SeqCst);
                         let _ = inner.close_tx.send_replace(true);
                         return;
@@ -336,13 +431,35 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
                 None => return,
             }
         }
-        match tokio::time::timeout(interval, pingresp_rx.changed()).await {
-            Ok(Ok(())) => misses = 0,
-            Ok(Err(_)) => return,
+        // 计数差值判定：窗口内到达的 PINGRESP 即使被 watch 合并，也能在下一轮立即识别
+        let wait_resp = async {
+            loop {
+                if *pingresp_rx.borrow_and_update() > last_seen {
+                    return true;
+                }
+                if pingresp_rx.changed().await.is_err() {
+                    return false;
+                }
+            }
+        };
+        match tokio::time::timeout(interval, wait_resp).await {
+            Ok(true) => {
+                last_seen = *pingresp_rx.borrow();
+                misses = 0;
+            }
+            Ok(false) => return,
             Err(_) => {
                 misses += 1;
                 if misses >= 2 {
                     // 半开：连续 2 次无 PINGRESP，主动断开触发重连
+                    // WF-CUSTOM: 代次守卫——旧 keepalive 可能在新连接建立后才超时，不得误杀新连接 [B2/R1]
+                    if inner.generation.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    // WF-CUSTOM: store 前二次校验，收敛 load 与动作之间的 TOCTOU 窗口 [B2/R1]
+                    if inner.generation.load(Ordering::SeqCst) != generation {
+                        return;
+                    }
                     inner.connected.store(false, Ordering::SeqCst);
                     let _ = inner.close_tx.send_replace(true);
                     return;
@@ -364,6 +481,8 @@ impl MqttClient {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (close_tx, _) = watch::channel(false);
         let (pingresp_tx, _) = watch::channel(0u32);
+        let (read_done_tx, _) = watch::channel(0u64);
+        let (shutdown_tx, _) = watch::channel(0u64);
         let inner = Arc::new(ClientInner {
             opts: StdRwLock::new(None),
             writer: AsyncMutex::new(None),
@@ -376,6 +495,8 @@ impl MqttClient {
             pingresp_count: AtomicU32::new(0),
             read_polls: AtomicU64::new(0),
             generation: AtomicU64::new(0),
+            read_done_tx,
+            shutdown_tx,
             close_tx,
             pingresp_tx,
         });
@@ -391,7 +512,23 @@ impl MqttClient {
             Ok(mut guard) => *guard = Some(opts),
             Err(_) => return Err(ImError::Protocol("ConnectOpts 锁失败".to_string())),
         }
-        // 显式重连入口：复位 shutdown/reconnecting，允许断开后再次 connect
+        // WF-CUSTOM: 显式重连入口——先递增代次，旧读循环退出时守卫即失效，
+        // 不得清理即将建立的新连接状态 [B1]
+        let old_generation = self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        // 置 shutdown 并广播唤醒退避睡眠中的旧 reconnect_loop，等其退出后再 establish
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
+        let _ = self.inner.close_tx.send_replace(true);
+        // 关闭旧写半（FIN），让旧读循环尽快以 Closed 退出
+        {
+            let mut guard = self.inner.writer.lock().await;
+            if let Some(mut writer) = guard.take() {
+                let _ = writer.shutdown().await;
+            }
+        }
+        self.inner.wait_reconnect_idle().await;
+        self.inner.wait_read_loop_done(old_generation).await;
+        // 旧任务已退出：复位 shutdown/reconnecting，允许断开后再次 connect
         self.inner.shutdown.store(false, Ordering::SeqCst);
         self.inner.reconnecting.store(false, Ordering::SeqCst);
         self.inner.establish().await
@@ -403,13 +540,28 @@ impl MqttClient {
         if !self.inner.connected.load(Ordering::SeqCst) {
             return Err(ImError::Transport("MQTT 未连接".to_string()));
         }
+        // WF-CUSTOM: packetId 分配与 Pending insert 合并到同一 pending 锁临界区，
+        // 消除并发 publish 同 id 覆盖 oneshot 的窗口（持锁 next_id+insert） [B2/R3]
+        let mut rx: Option<oneshot::Receiver<Bytes>> = None;
         let packet_id = if qos > 0 {
-            let id = self
+            let (tx, rx_ch) = oneshot::channel();
+            // 分配时跳过 Pending 表中仍存活的 id（回绕扫描），表满返回错误；
+            // 锁中毒返回 Protocol，不复用 id=1 [B2/B6]
+            let mut ids = self
                 .inner
                 .packet_ids
                 .lock()
-                .map(|mut ids| ids.next_id())
-                .unwrap_or(1);
+                .map_err(|_| ImError::Protocol("内部状态损坏".to_string()))?;
+            let mut pending = self
+                .inner
+                .pending
+                .lock()
+                .map_err(|_| ImError::Protocol("内部状态损坏".to_string()))?;
+            let id = ids
+                .next_id(|id| pending.contains_key(&id))
+                .map_err(|e| ImError::Protocol(format!("packetId 分配失败: {e}")))?;
+            pending.insert(id, tx);
+            rx = Some(rx_ch);
             Some(id)
         } else {
             None
@@ -423,10 +575,7 @@ impl MqttClient {
             retain: false,
         });
         if let Some(id) = packet_id {
-            let (tx, rx) = oneshot::channel();
-            if let Ok(mut map) = self.inner.pending.lock() {
-                map.insert(id, tx);
-            }
+            let rx = rx.expect("QoS1 已建立 oneshot 接收端");
             let write_result = {
                 let mut guard = self.inner.writer.lock().await;
                 match guard.as_mut() {
@@ -487,6 +636,8 @@ impl MqttClient {
     /// 主动断开：发 DISCONNECT、关闭写半、停止重连。
     pub async fn disconnect(&mut self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
+        // 广播唤醒退避睡眠中的 reconnect_loop，避免断开后仍等满退避
+        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
         {
             let mut guard = self.inner.writer.lock().await;
             if let Some(writer) = guard.as_mut() {
@@ -495,6 +646,16 @@ impl MqttClient {
             }
         }
         self.inner.connected.store(false, Ordering::SeqCst);
+        let _ = self.inner.close_tx.send_replace(true);
+    }
+}
+
+impl Drop for MqttClient {
+    /// WF-CUSTOM: client 丢弃时置 shutdown 并广播唤醒，读循环/keepalive/重连任务在有限时间内
+    /// 退出；写半随 Arc 释放（任务退出后）关闭，异步收尾留给读循环退出路径 [B4]
+    fn drop(&mut self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
         let _ = self.inner.close_tx.send_replace(true);
     }
 }

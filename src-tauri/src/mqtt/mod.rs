@@ -29,6 +29,9 @@ pub enum MqttError {
     ShortConnAck,
     #[error("ACK 包缺少 packetId")]
     ShortAck,
+    // WF-CUSTOM: packetId 空间耗尽（Pending 表占满 1..=0xffff） [B2]
+    #[error("packetId 空间耗尽（Pending 表已满）")]
+    PacketIdExhausted,
     // WF-CUSTOM: T5 传输层错误（IO/超时/对端关闭），文案不含地址与凭据 [M1-B1]
     #[error("TCP 传输错误: {0}")]
     Io(String),
