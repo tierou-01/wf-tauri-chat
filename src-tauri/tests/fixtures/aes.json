@@ -1,0 +1,103 @@
+{
+  "generated_at": "2026-12-12T17:52:58.701Z",
+  "node_version": "v20.20.2",
+  "oracle": "wf-cli-chat/lib/aes.mjs",
+  "fixed_hour": 60000,
+  "default_key_hex": "001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f",
+  "vectors": [
+    {
+      "id": "v1_default_key",
+      "user_key": "",
+      "key_len": 16,
+      "plaintext": "hello-wf",
+      "plaintext_hex": "68656c6c6f2d7766",
+      "cipher_hex": "384ea6def39b010bb8bc74f5566f7412"
+    },
+    {
+      "id": "v2_cjk_low_byte",
+      "user_key": "中文key",
+      "key_len": 16,
+      "plaintext": "中文测试",
+      "plaintext_hex": "e4b8ade69687e6b58be8af95",
+      "cipher_hex": "f631caed15526c4ef4dcb0185db318637e215a62b441edf4a844e78a4e6bb720"
+    },
+    {
+      "id": "v3_aes256",
+      "user_key": "abcdefghijklmnopqrstuvwxyz012345",
+      "key_len": 32,
+      "plaintext": "aes-256-cbc",
+      "plaintext_hex": "6165732d3235362d636263",
+      "cipher_hex": "15e0406ceb548b092787179dea86dab1"
+    },
+    {
+      "id": "v4_empty_plain",
+      "user_key": "",
+      "key_len": 16,
+      "plaintext": "",
+      "plaintext_hex": "",
+      "cipher_hex": "10c17bb20b2c30e2e252cb02da2f7183"
+    },
+    {
+      "id": "v7_matrix_ascii_1",
+      "user_key": "k1",
+      "key_len": 16,
+      "plaintext": "x",
+      "plaintext_hex": "78",
+      "cipher_hex": "6b27017dcdd01f58b968790c4c96f8dc"
+    },
+    {
+      "id": "v7_matrix_ascii_15",
+      "user_key": "k1",
+      "key_len": 16,
+      "plaintext": "0123456789abcde",
+      "plaintext_hex": "303132333435363738396162636465",
+      "cipher_hex": "d90f0a10a347a7bee2e745f80fa9974ed8331ed379c60b7044570ce4a6f98504"
+    },
+    {
+      "id": "v7_matrix_ascii_16",
+      "user_key": "k1",
+      "key_len": 16,
+      "plaintext": "0123456789abcdef",
+      "plaintext_hex": "30313233343536373839616263646566",
+      "cipher_hex": "d90f0a10a347a7bee2e745f80fa9974ee6dec1df57b0986f58cf05d4f1564372"
+    },
+    {
+      "id": "v7_matrix_ascii_17",
+      "user_key": "k1",
+      "key_len": 16,
+      "plaintext": "0123456789abcdefg",
+      "plaintext_hex": "3031323334353637383961626364656667",
+      "cipher_hex": "d90f0a10a347a7bee2e745f80fa9974eb3a805421283208a85e701b87c0ea775"
+    },
+    {
+      "id": "v7_matrix_cjk_100",
+      "user_key": "中文key",
+      "key_len": 16,
+      "plaintext": "野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 野火IM 协议底座 ",
+      "plaintext_hex": "e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa720",
+      "cipher_hex": "5a137fcae8dc6ebe9e0ec6c454edbb83d326c26ae33ec5830f037665714c97026b3c006bd9c2539f602c637f1153ef434e6e4b795b81ee7aef9b0e883ae909e9a9cb9a691977eceb70e6e869b4d151e85fb08d8d9b13ba86494a161554636dc0397d912b3aefd3f054d6b606698608e40f40a803653e4e6fc312fb9acbf91c0bbea42f9a0c424e4dd5d4586a8abd853b876fe935640e895fed280041c6c19f9e85a51a480814fa918780db5b23614cd853fcf79654513eb2e6d70e35dfcdf5155f148441bcf62b2606e2c7b91b672ccffea06b2e1b6cf17b34c3da3b3a02fe991013e921bae4b436b6e8c19da905df9e"
+    },
+    {
+      "id": "v7_matrix_aes256_33",
+      "user_key": "abcdefghijklmnopqrstuvwxyz012345",
+      "key_len": 32,
+      "plaintext": "0123456789abcdefghijklmnopqrstuvwxyz0123456789",
+      "plaintext_hex": "303132333435363738396162636465666768696a6b6c6d6e6f707172737475767778797a30313233343536373839",
+      "cipher_hex": "c35f5ca08b200e0828610bde4b849a5da43091b10247f1afa2f08e3ec08afdf6be2ae20c2fd05d470de60637734832d71c02cedbdefcc2c9d29e3c879886b3ec"
+    }
+  ],
+  "tokens": {
+    "full": {
+      "plaintext": "SYNTH-strToken-0001|SYNTH-secret-0001|SYNTH-dbSecret-0001",
+      "b64": "R/Q3otUeljCmeNe47p2wLN1cPbJW+5Tc3lYRDNToi8n6fX+RuWm17+Tx3xZka9k+1559pLY4e3Vz7q4Im7Lmuw=="
+    },
+    "no_db_secret": {
+      "plaintext": "SYNTH-strToken-0002|SYNTH-secret-0002",
+      "b64": "R/Q3otUeljCmeNe47p2wLDAd1UjF2AeoR2C2bn/31YDr77leIkttTH4/TB3Se5xo"
+    },
+    "single_segment": {
+      "plaintext": "SYNTH-strToken-0003",
+      "b64": "R/Q3otUeljCmeNe47p2wLCASegOZ10+0gwowo/4uU2U="
+    }
+  }
+}

@@ -1,14 +1,9 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
-}
+// WF-CUSTOM: 野火IM 桌面客户端协议底座模块树（M1 只做纯函数层） [M1-A1]
+// 注意：lib 目标不引用 tauri，避免契约测试二进制链接 libwebkit2gtk
+// （本机 EPEL webkit 2.54.3 与 gst 1.26 的符号缺口会让测试进程启动即崩）。
+pub mod config;
+pub mod crypto;
+pub mod im;
+pub mod ipc;
+pub mod mqtt;
+pub mod pb;

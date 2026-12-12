@@ -22,7 +22,49 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# WF-CUSTOM: M1 协议底座依赖（计划 §5），不引入 rumqttc/prost [M1-A1]
+aes = "0.8"
+cbc = "0.1"
+cipher = "0.4"
+base64 = "0.22"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+rand = "0.8"
+hex = "0.4"
+dirs = "6"
+bytes = "1"
+futures = "0.3"
 
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+tokio-test = "0.4"
+
+# WF-CUSTOM: tests/contract 下的契约用例显式注册为独立测试目标 [M1-A1]
+[[test]]
+name = "contract_config"
+path = "tests/contract/config.rs"
+
+[[test]]
+name = "contract_aes"
+path = "tests/contract/aes.rs"
+
+# WF-CUSTOM: T3/T4 契约用例注册 [M1-A2]
+[[test]]
+name = "contract_pb"
+path = "tests/contract/pb.rs"
+
+[[test]]
+name = "contract_mqtt_frame"
+path = "tests/contract/mqtt_frame.rs"
+
+# WF-CUSTOM: tester 独立验证补充用例 [2026-12]
+[[test]]
+name = "contract_independent"
+path = "tests/contract/independent.rs"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

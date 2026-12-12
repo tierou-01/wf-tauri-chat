@@ -1,0 +1,80 @@
+# 野火IM 协议规格（wf-tauri-chat）
+
+> WF-CUSTOM: 占位文档，T3/T9 逐步补齐；取证来源为 im-server 源码与 wf-cli-chat 实测，全程只读。 [M1-A1]
+
+## 0. 状态
+
+- 本文件为 M1 Batch A 占位：仅记录 T2 已固化的 AES/token 事实。
+- 待补章节（T3/T9）：鉴权流、topic 表（MP/MS/MN/MGS/GMN/ROFL/GETTOKEN/UPUI/GC）、
+  proto2 required 清单、CONNACK/PUBACK 尾包格式、错误码表。
+
+## 1. AES 事实（T2 已固化）
+
+- 算法：AES/CBC/PKCS5Padding（等价 PKCS7），密文为原始字节，不做 base64。
+- 明文结构：`[hour:u32 小端][业务明文]`，hour = 2018-01-01 00:00:00 UTC 起的小时数。
+- IV：取 key 前 16B（keyLen=16 时 IV==key；keyLen=32 时 IV=key[0..16]）。
+- key 派生：`user_key` 为空串时用内置默认 key（32B 常量，取前 keyLen 字节）；
+  否则取 `user_key` 前 keyLen 个 char 的低位字节，不足补 0。
+- keyLen：默认 16（AES-128）；服务端 `encrypt.use_aes256=true` 时为 32（AES-256）。
+- 解密校验：明文长度 <= 4B 返回失败；`check_time` 时 hour 与当前 hour 差值 > 24 返回失败。
+- 内置默认 key 属协议事实，非机密（见 `src-tauri/src/crypto/aes.rs`）。
+
+## 2. IM token 事实（T2 已固化）
+
+- app-server `/login_pwd` 返回 `token` = base64(AES(默认 key, `strToken|secret|dbSecret`))。
+- 客户端用内置默认 key 解密，按 `|` 切三段；`dbSecret` 缺失时为空串；段数 < 2 视为格式错误。
+- token 有效期 24h（hour 前缀校验），过期需重新登录。
+
+## 3. 黄金向量
+
+- `src-tauri/tests/fixtures/aes.json` 由 `scripts/gen-golden.mjs` 生成，
+  预言机为 `wf-cli-chat/lib/aes.mjs`（只读 import，不复制代码），hour 固定注入。
+- AES-256 向量按 im-server `AES.java` 语义生成（预言机对 32B IV 会抛 Node 错误）。
+
+## 4. protobuf 字段号与 required 清单（T3 已固化）
+
+> 唯一权威：`im-server/common/src/main/java/cn/wildfirechat/proto/WFCMessage.java`（逐字段核对）。
+> 野火用 proto2：required 字段即使值为 0/空串也必须上线，否则服务端 parseFrom 抛
+> "Message missing required fields" 并返回 code 2 (INVALID_DATA)。
+
+| 报文 | 字段号（required 标 *） |
+|---|---|
+| Conversation | type=1*, target=2*, line=3* |
+| MessageContent | type=1*, searchable_content=2, push_content=3, content=4, data=5, mediaType=6, remoteMediaUrl=7, persist_flag=8, expire_duration=9, mentioned_type=10, mentioned_target=11(repeated), extra=12, push_data=13 |
+| Message | conversation=1*, from_user=2*, content=3*, message_id=4, server_timestamp=5, to_user=6, to=7(repeated) |
+| PullMessageRequest | id=1*, type=2*, delay=3 |
+| PullMessageResult | message=1(repeated), current=2*, head=3* |
+| NotifyMessage | type=1*, head=2*, target=3 |
+| ConnectAckPayload | msg_head=1, friend_head=2, friend_rq_head=3, setting_head=4, node_addr=5, node_port=6, server_time=7（全 optional） |
+
+- required 数量核对：Conversation 3、MessageContent 1、Message 3、PullMessageRequest 2、
+  PullMessageResult 2、NotifyMessage 2、ConnectAckPayload 0。
+- 硬断言（`tests/contract/pb.rs`）：`PullMessageRequest{0,0}`=`08001000`、
+  `Conversation{0,"",0}`=`080012001800`、`MessageContent{type=0}`=`0800`、
+  `Message 空值`=`0a0608001200180012001a020800`（3 个 required 全部上线）。
+- 计划 §7-T3 写「Message 必现字段 2 个」，与 WFCMessage.java 实测（conversation/from_user/content
+  共 3 个 required）不符；按红线以 WFCMessage.java 为准，取 3。
+- 64 位 id 全链路 u64：`messageId=2^62+1`（4611686018427387905）round-trip 不掉精度。
+- 解码健壮性：截断 varint / 长度越界 / wire type 3|4 / 字段号 0 / 未知 wire type 均返回
+  `PbError`，不 panic；未知字段跳过。
+
+## 5. MQTT 帧层事实（T4 已固化）
+
+- CONNECT：protocol level=4（MQTT 3.1.1）、flags=0xC2（username 0x80 + password 0x40 +
+  clean_session 0x02）、字段顺序 protocolName/clientId/will/username/password；
+  password 为原始 AES 密文字节（非 base64），2 字节长度前缀。
+- 剩余长度：0/127/128/16383/16384/268435455 编码见 `tests/fixtures/mqtt.json`；
+  超过 268435455 或第 5 个续行字节 -> `MqttError`。
+- CONNACK：body[0]=ack flags（bit0=session present）、body[1]=code、body[2..]=野火
+  ConnectAckPayload（protobuf）尾包，全部保留。
+- PUBACK/PUBREC/PUBCOMP：body[0..2]=packetId、body[2..]=野火响应体（extra），0 长也保留。
+- PUBLISH QoS1：flags=0x02（qos<<1）；QoS0 不带 packetId。
+- packetId 分配：1..=0xffff，0xffff 之后回绕到 1。
+- 流式 Decoder：粘包/分片/逐字节喂入结果与一次性喂入一致（proptest 常跑）。
+- 帧层为纯函数，无 async/IO；不引入 rumqttc。
+
+## 6. 已知差异（T5 对接注意）
+
+- **ConnectAckPayload 显式 optional 0 值字段 re-encode 时丢失**：proto2 optional 语义下
+  0 值字段不上线，decode 后 re-encode 会省略这些字段；对端按缺省值（0）解释，行为等价。
+  T5 对接时如遇字段缺失按此条处理，不要当作解码错误。

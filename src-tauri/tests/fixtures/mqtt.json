@@ -1,0 +1,71 @@
+{
+  "generated_at": "2026-12-12T17:52:58.725Z",
+  "node_version": "v20.20.2",
+  "oracle": "wf-cli-chat/lib/mqtt.mjs",
+  "lengths_source": "mqtt-3.1.1-spec",
+  "connects": [
+    {
+      "id": "connect_user_pass_clean",
+      "opts": {
+        "clientId": "wfpc-SYNTH-user-0001-host-1234",
+        "username": "SYNTH-user-0001",
+        "passwordHex": "0102030405060708090a0b0c0d0e0f10",
+        "keepalive": 120,
+        "clean": true
+      },
+      "hex": "104d00044d51545404c20078001e776670632d53594e54482d757365722d303030312d686f73742d31323334000f53594e54482d757365722d3030303100100102030405060708090a0b0c0d0e0f10"
+    },
+    {
+      "id": "connect_no_auth",
+      "opts": {
+        "clientId": "wfpc-SYNTH-user-0002-host-1234",
+        "keepalive": 60,
+        "clean": true
+      },
+      "hex": "102a00044d5154540402003c001e776670632d53594e54482d757365722d303030322d686f73742d31323334"
+    },
+    {
+      "id": "connect_will",
+      "opts": {
+        "clientId": "wfpc-SYNTH-user-0003-host-1234",
+        "username": "SYNTH-user-0003",
+        "passwordHex": "11121314151617181a1b1c1d1e1f20",
+        "keepalive": 30,
+        "clean": true,
+        "will": {
+          "topic": "SYNTH/will",
+          "payload": "SYNTH-offline",
+          "qos": 1,
+          "retain": false
+        }
+      },
+      "hex": "106700044d51545404ce001e001e776670632d53594e54482d757365722d303030332d686f73742d31323334000a53594e54482f77696c6c000d53594e54482d6f66666c696e65000f53594e54482d757365722d30303033000f11121314151617181a1b1c1d1e1f20"
+    }
+  ],
+  "lengths": [
+    {
+      "value": 0,
+      "hex": "00"
+    },
+    {
+      "value": 127,
+      "hex": "7f"
+    },
+    {
+      "value": 128,
+      "hex": "8001"
+    },
+    {
+      "value": 16383,
+      "hex": "ff7f"
+    },
+    {
+      "value": 16384,
+      "hex": "808001"
+    },
+    {
+      "value": 268435455,
+      "hex": "ffffff7f"
+    }
+  ]
+}
