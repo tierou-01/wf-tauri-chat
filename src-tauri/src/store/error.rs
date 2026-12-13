@@ -50,6 +50,16 @@ impl From<sqlx::Error> for StoreError {
     fn from(err: sqlx::Error) -> Self {
         match err {
             sqlx::Error::Database(db) => {
+                // WF-CUSTOM: I2 全量归一——sqlite 主码 11(SQLITE_CORRUPT)/26(SQLITE_NOTADB)
+                // 在 From 层统一映射 Corrupt，覆盖 integrity_check/迁移/业务语句全部路径 [M2-T15]
+                if let Some(code) = db.code() {
+                    if let Ok(value) = code.parse::<i32>() {
+                        let primary = value & 0xFF;
+                        if primary == 11 || primary == 26 {
+                            return StoreError::Corrupt;
+                        }
+                    }
+                }
                 if db.is_unique_violation() {
                     StoreError::Sql(StoreErrorKind::Unique)
                 } else if db.is_foreign_key_violation() {

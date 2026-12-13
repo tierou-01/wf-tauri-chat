@@ -118,10 +118,15 @@ fn session_with_head(msg_head: u64) -> Arc<ImSession> {
 
 /// 引擎事件读取（5s 超时防挂起）。
 async fn next_event(handle: &mut EngineHandle) -> EngineEvent {
-    match tokio::time::timeout(Duration::from_secs(5), handle.next_event()).await {
-        Ok(Some(event)) => event,
-        Ok(None) => panic!("事件通道意外关闭"),
-        Err(_) => panic!("5s 内未收到引擎事件"),
+    // WF-CUSTOM: T13 起 engine 在 MessageStored 后追加 ConversationUpdated；本 helper 跳过会话事件，
+    // 保持既有用例对消息/状态事件的断言序列不变 [M2-T13]
+    loop {
+        match tokio::time::timeout(Duration::from_secs(5), handle.next_event()).await {
+            Ok(Some(EngineEvent::ConversationUpdated(_))) => continue,
+            Ok(Some(event)) => return event,
+            Ok(None) => panic!("事件通道意外关闭"),
+            Err(_) => panic!("5s 内未收到引擎事件"),
+        }
     }
 }
 
@@ -133,7 +138,7 @@ async fn downgrade_to_v1(db: &Db) {
     .fetch_all(db.pool())
     .await
     .expect("index names");
-    assert!(!indexes.is_empty(), "v2 库应有 0002 显式索引");
+    assert!(!indexes.is_empty(), "v3 库应有 0002/0003 显式索引");
     for name in &indexes {
         // name 来自测试自建库的 sqlite_master，白名单场景，非用户输入；sqlx 0.9 动态 SQL 需显式审计标记
         let sql = sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS \"{name}\""));
@@ -142,10 +147,18 @@ async fn downgrade_to_v1(db: &Db) {
             .await
             .expect("drop index");
     }
-    sqlx::query("DELETE FROM _wf_migrations WHERE version = 2")
+    // WF-CUSTOM: v3 库降级为等价 v1——摘除 0002 索引与 0003 资料表，删除 v2/v3 迁移记录 [M2-T15]
+    for table in ["users", "groups"] {
+        let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
+        sqlx::raw_sql(sql)
+            .execute(db.pool())
+            .await
+            .expect("drop profile table");
+    }
+    sqlx::query("DELETE FROM _wf_migrations WHERE version IN (2, 3)")
         .execute(db.pool())
         .await
-        .expect("delete v2 record");
+        .expect("delete v2/v3 records");
     sqlx::raw_sql(sqlx::AssertSqlSafe("PRAGMA user_version = 1".to_string()))
         .execute(db.pool())
         .await
@@ -286,24 +299,24 @@ async fn concurrent_placeholder_ack_interleave_converges() {
 
 // ---------- 方向 2：迁移纪律 ----------
 
-/// 全新库 → v2：版本、迁移记录、表、索引、applied_at、integrity_check 全部就位。
+/// 全新库 → v3：版本、迁移记录、表、索引、applied_at、integrity_check 全部就位。
 #[tokio::test]
-async fn fresh_db_migrates_to_v2() {
+async fn fresh_db_migrates_to_v3() {
     let db = Db::open_in_memory().await.expect("open");
-    assert_eq!(db.schema_version().await.expect("version"), 2, "全新库应迁移到 v2");
+    assert_eq!(db.schema_version().await.expect("version"), 3, "全新库应迁移到 v3");
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .expect("versions");
-    assert_eq!(versions, vec![1, 2]);
+    assert_eq!(versions, vec![1, 2, 3]);
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
     )
     .fetch_all(db.pool())
     .await
     .expect("tables");
-    for expected in ["_wf_migrations", "conversations", "meta", "messages"] {
+    for expected in ["_wf_migrations", "conversations", "groups", "meta", "messages", "users"] {
         assert!(tables.iter().any(|name| name == expected), "缺表 {expected}");
     }
     let indexes: Vec<String> = sqlx::query_scalar(
@@ -316,9 +329,11 @@ async fn fresh_db_migrates_to_v2() {
         indexes,
         vec![
             "idx_conv_sort",
+            "idx_groups_fetched",
             "idx_msg_conv_seq",
             "idx_msg_local_ts",
-            "idx_msg_status"
+            "idx_msg_status",
+            "idx_users_fetched"
         ]
     );
     let applied: Vec<i64> = sqlx::query_scalar("SELECT applied_at FROM _wf_migrations")
@@ -329,12 +344,12 @@ async fn fresh_db_migrates_to_v2() {
     assert!(db.integrity_check().await.expect("integrity_check"));
 }
 
-/// 已有 v1 库 → 升级 v2 且生成 wf.db.bak.1（0600），数据保留、索引重建、迁移记录补齐。
+/// 已有 v1 库 → 升级 v3 且生成 wf.db.bak.1（0600），数据保留、索引重建、迁移记录补齐。
 #[tokio::test]
 async fn v1_db_upgrades_with_backup_and_data_preserved() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(DB_FILE_NAME);
-    let db = Db::open(&path).await.expect("open v2");
+    let db = Db::open(&path).await.expect("open v3");
     for id in 1..=3u64 {
         MessageStore::insert(&db, &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
             .await
@@ -344,9 +359,9 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
     db.pool().close().await;
 
     let db2 = Db::open(&path).await.expect("v1 升级打开");
-    assert_eq!(db2.schema_version().await.expect("version"), 2, "v1 库应升级到 v2");
+    assert_eq!(db2.schema_version().await.expect("version"), 3, "v1 库应升级到 v3");
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.1"));
-    assert!(backup.exists(), "v1→v2 升级前应生成 wf.db.bak.1");
+    assert!(backup.exists(), "v1→v3 升级前应生成 wf.db.bak.1");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -368,13 +383,13 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
     .fetch_all(db2.pool())
     .await
     .expect("indexes");
-    assert_eq!(indexes.len(), 4, "0002 索引应重建");
+    assert_eq!(indexes.len(), 6, "0002/0003 索引应重建");
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
             .fetch_all(db2.pool())
             .await
             .expect("versions");
-    assert_eq!(versions, vec![1, 2], "迁移记录应补齐 v2");
+    assert_eq!(versions, vec![1, 2, 3], "迁移记录应补齐 v2/v3");
 }
 
 /// 篡改已发布迁移脚本内容（以 checksum 篡改等价模拟）→ 再开库必须报错 Migration{version}。
@@ -828,7 +843,7 @@ async fn file_and_dir_permissions_including_backup() {
     downgrade_to_v1(&db).await;
     db.pool().close().await;
     let db2 = Db::open(&path).await.expect("reopen");
-    assert_eq!(db2.schema_version().await.expect("version"), 2);
+    assert_eq!(db2.schema_version().await.expect("version"), 3);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

@@ -26,6 +26,16 @@ pub const META_LAST_PULL_MS: &str = "last_pull_ms";
 pub const META_SELF_USER_ID: &str = "self_user_id";
 /// meta 键：保留期清理游标（毫秒）
 pub const META_PRUNE_BEFORE_MS: &str = "prune_before_ms";
+/// meta 键：当前打开会话（三键拆分，避免 target 含分隔符导致解析歧义）
+pub const META_ACTIVE_CONV_TYPE: &str = "active_conv_type";
+/// meta 键：当前打开会话 target
+pub const META_ACTIVE_CONV_TARGET: &str = "active_conv_target";
+/// meta 键：当前打开会话 line
+pub const META_ACTIVE_CONV_LINE: &str = "active_conv_line";
+/// meta 键：空洞事件累计数（gap_before 置位次数）
+pub const META_GAP_EVENTS: &str = "gap_events";
+/// meta 键：最近一次空洞事件（conv|message_id）
+pub const META_GAP_LAST: &str = "gap_last";
 
 /// 迁移记录表（自管，避免依赖 sqlx macros/offline）
 const CREATE_MIGRATION_TABLE: &str = "CREATE TABLE IF NOT EXISTS _wf_migrations (\
@@ -52,6 +62,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "0002_indexes",
         sql: include_str!("../../migrations/0002_indexes.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "0003_profile_cache",
+        sql: include_str!("../../migrations/0003_profile_cache.sql"),
     },
 ];
 
@@ -324,19 +339,9 @@ impl Db {
     }
 }
 
-/// WF-CUSTOM: sqlite 错误归一——扩展码取主码（低 8 位），11=SQLITE_CORRUPT / 26=SQLITE_NOTADB
-/// 映射为 StoreError::Corrupt；其余走既有 From 映射（类别化，不含 SQL 文本） [M2-T11]
+/// WF-CUSTOM: sqlite 错误归一——I2 起主码 11/26 的归一已收口到 store::error 的
+/// From<sqlx::Error>（全路径覆盖），此处保留薄封装供本模块调用点复用 [M2-T15]
 fn normalize_sql_error(err: sqlx::Error) -> StoreError {
-    if let sqlx::Error::Database(db) = &err {
-        if let Some(code) = db.code() {
-            if let Ok(value) = code.parse::<i32>() {
-                let primary = value & 0xFF;
-                if primary == 11 || primary == 26 {
-                    return StoreError::Corrupt;
-                }
-            }
-        }
-    }
     StoreError::from(err)
 }
 

@@ -96,6 +96,10 @@ pub fn encrypt(plain: &[u8], user_key: &str, now_hour: u32) -> Vec<u8> {
 
 /// 解密：失败（padding 错、长度非法、超时）返回 None，行为与服务端一致。
 /// check_time=true 时校验 hour 前缀与 now_hour 的差值不超过 24。
+///
+/// WF-CUSTOM: 明文恰为 4B（仅 hour 前缀）是合法空载荷——服务端回空 protobuf 报文
+/// （如空 PullGroupInfoResult/PullUserResult）时即此形态，返回 Some(vec![])；
+/// 仅 < 4B 视为非法。真实 token 明文必含 `|`，空解码仍走 TokenFormat 错误 [M2-E-J1]
 pub fn decrypt(cipher: &[u8], user_key: &str, now_hour: u32, check_time: bool) -> Option<Vec<u8>> {
     if cipher.is_empty() {
         return None;
@@ -113,8 +117,12 @@ pub fn decrypt(cipher: &[u8], user_key: &str, now_hour: u32, check_time: bool) -
             dec.decrypt_padded_mut::<Pkcs7>(&mut buf).ok()?.to_vec()
         }
     };
-    if plain.len() <= 4 {
+    if plain.len() < 4 {
         return None;
+    }
+    if plain.len() == 4 {
+        // WF-CUSTOM: 合法空载荷（仅 hour 前缀），不误判 TokenExpired [M2-E-J1]
+        return Some(Vec::new());
     }
     if check_time {
         let hours = u32::from_le_bytes([plain[0], plain[1], plain[2], plain[3]]);

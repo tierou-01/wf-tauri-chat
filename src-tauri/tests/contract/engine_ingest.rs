@@ -18,6 +18,18 @@ use wf_tauri_chat_lib::store::conversation::ConvKey;
 use wf_tauri_chat_lib::store::db::Db;
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus};
 
+/// WF-CUSTOM: T13 起 engine 在 MessageStored 后追加 ConversationUpdated；helper 跳过会话事件，
+/// 保持既有用例对消息事件的断言序列不变 [M2-T13]
+async fn next_msg_event(handle: &mut wf_tauri_chat_lib::im::engine::EngineHandle) -> wf_tauri_chat_lib::im::engine::EngineEvent {
+    loop {
+        let event = handle.next_event().await.expect("event");
+        if matches!(event, wf_tauri_chat_lib::im::engine::EngineEvent::ConversationUpdated(_)) {
+            continue;
+        }
+        return event;
+    }
+}
+
 fn session() -> Arc<ImSession> {
     let client = MqttClient::new();
     let conn_ack = ConnAck {
@@ -87,7 +99,7 @@ async fn engine_ingest_dedup_and_direct() {
 
     tx.send(PushEvent::Message(message(100, "SYNTH-user", "hello")))
         .expect("send");
-    match handle.next_event().await.expect("event") {
+    match next_msg_event(&mut handle).await {
         EngineEvent::MessageStored { seq, message } => {
             assert_eq!(seq, Some(1));
             assert_eq!(message.message_id, 100);
@@ -98,7 +110,7 @@ async fn engine_ingest_dedup_and_direct() {
 
     tx.send(PushEvent::Message(message(100, "SYNTH-user", "hello")))
         .expect("send");
-    match handle.next_event().await.expect("event") {
+    match next_msg_event(&mut handle).await {
         EngineEvent::Duplicate { message_id } => assert_eq!(message_id, 100),
         other => panic!("unexpected event: {other:?}"),
     }
@@ -106,7 +118,7 @@ async fn engine_ingest_dedup_and_direct() {
 
     tx.send(PushEvent::Message(message(0, "SYNTH-user", "direct")))
         .expect("send");
-    match handle.next_event().await.expect("event") {
+    match next_msg_event(&mut handle).await {
         EngineEvent::MessageStored { seq, message } => {
             assert_eq!(seq, None);
             assert_eq!(message.message_id, 0);
@@ -118,18 +130,18 @@ async fn engine_ingest_dedup_and_direct() {
     tx.send(PushEvent::State(ConnState::Connected))
         .expect("send");
     assert!(matches!(
-        handle.next_event().await.expect("event"),
+        next_msg_event(&mut handle).await,
         EngineEvent::State(ConnState::Connected)
     ));
     tx.send(PushEvent::Kicked("1".to_string())).expect("send");
     assert!(matches!(
-        handle.next_event().await.expect("event"),
+        next_msg_event(&mut handle).await,
         EngineEvent::Kicked(_)
     ));
     tx.send(PushEvent::PullFailed(ImError::Timeout))
         .expect("send");
     assert!(matches!(
-        handle.next_event().await.expect("event"),
+        next_msg_event(&mut handle).await,
         EngineEvent::PullFailed(ImError::Timeout)
     ));
 
@@ -152,7 +164,7 @@ async fn engine_stores_fields() {
     tx.send(PushEvent::Message(message(7, "other", "hi")))
         .expect("send");
     assert!(matches!(
-        handle.next_event().await.expect("event"),
+        next_msg_event(&mut handle).await,
         EngineEvent::MessageStored { seq: Some(_), .. }
     ));
     let key = ConvKey::new(0, "echo_bot", 0);
@@ -174,7 +186,7 @@ async fn engine_stores_fields() {
     tx.send(PushEvent::Message(message(8, "SYNTH-user", "mine")))
         .expect("send");
     assert!(matches!(
-        handle.next_event().await.expect("event"),
+        next_msg_event(&mut handle).await,
         EngineEvent::MessageStored { seq: Some(_), .. }
     ));
     let key = ConvKey::new(0, "echo_bot", 0);

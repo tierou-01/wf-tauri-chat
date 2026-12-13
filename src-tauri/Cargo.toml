@@ -130,6 +130,36 @@ path = "tests/contract/engine_ingest.rs"
 name = "contract_d_independent"
 path = "tests/contract/d_independent.rs"
 
+# WF-CUSTOM: M2-T13 会话列表/未读/置顶免打扰契约用例 [M2-T13]
+[[test]]
+name = "contract_store_conversation"
+path = "tests/contract/store_conversation.rs"
+
+# WF-CUSTOM: M2-T14 历史分页/gap 标记契约用例 [M2-T14]
+[[test]]
+name = "contract_store_page"
+path = "tests/contract/store_page.rs"
+
+# WF-CUSTOM: M2-T15 资料报文 required 契约用例 [M2-T15]
+[[test]]
+name = "contract_pb_profile"
+path = "tests/contract/pb_profile.rs"
+
+# WF-CUSTOM: M2-T15 资料缓存 TTL/NotFound 契约用例 [M2-T15]
+[[test]]
+name = "contract_store_profile"
+path = "tests/contract/store_profile.rs"
+
+# WF-CUSTOM: M2-T15 UPUI/GPGI 编排（mock broker 回放）契约用例 [M2-T15]
+[[test]]
+name = "contract_profile_flow"
+path = "tests/contract/profile_flow.rs"
+
+# WF-CUSTOM: Batch E tester 独立验证补充用例（9 方向） [2026-12]
+[[test]]
+name = "contract_e_independent"
+path = "tests/contract/e_independent.rs"
+
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]
 name = "live"

@@ -93,7 +93,7 @@ fn v3_aes256() {
     assert!(matches!(aes::set_key_len(24), Err(CryptoError::InvalidKeyLen(24))));
 }
 
-/// V4：空明文 -> 仅 4B hour 前缀 + 16B 密文；解密因明文 <= 4B 返回 None
+/// V4：空明文 -> 仅 4B hour 前缀 + 16B 密文；解密 4B 空载荷返回 Some(vec![])（合法空报文）
 #[test]
 fn v4_empty_plain() {
     let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -106,10 +106,10 @@ fn v4_empty_plain() {
     assert_eq!(cipher.len(), 16, "仅 4B 前缀 + 16B 密文");
     let v = vector(&fx, "v4_empty_plain");
     assert_eq!(hex::encode(&cipher), v["cipher_hex"].as_str().expect("cipher_hex"));
-    assert_eq!(aes::decrypt(&cipher, "", hour, true), None);
+    assert_eq!(aes::decrypt(&cipher, "", hour, true), Some(Vec::new()));
 }
 
-/// V5：hour 差 24 -> Some / 25 -> None；padding 错、长度非法、明文 <= 4B -> None
+/// V5：hour 差 24 -> Some / 25 -> None；padding 错、长度非法 -> None；4B 空载荷 -> Some(empty)
 #[test]
 fn v5_hour_boundary_and_padding() {
     let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -130,7 +130,11 @@ fn v5_hour_boundary_and_padding() {
 
     assert_eq!(aes::decrypt(&cipher[..cipher.len() - 1], "", hour, true), None);
     assert_eq!(aes::decrypt(&[], "", hour, true), None);
-    assert_eq!(aes::decrypt(&aes::encrypt(&[], "", hour), "", hour, true), None);
+    assert_eq!(
+        aes::decrypt(&aes::encrypt(&[], "", hour), "", hour, true),
+        Some(Vec::new()),
+        "4B 空载荷应返回 Some(empty)"
+    );
 }
 
 /// V6：合成 token 三段解析；缺 db_secret -> 空串；段数 < 2 -> Err；过期/非法 base64 -> Err
@@ -209,7 +213,7 @@ fn v7_node_hex_equality() {
 
         let back = aes::decrypt(&cipher, user_key, hour, true);
         if plain.is_empty() {
-            assert_eq!(back, None, "向量 {id} 空明文应返回 None");
+            assert_eq!(back, Some(Vec::new()), "向量 {id} 空明文应返回 Some(empty)");
         } else {
             assert_eq!(back, Some(plain), "向量 {id} round-trip 失败");
         }

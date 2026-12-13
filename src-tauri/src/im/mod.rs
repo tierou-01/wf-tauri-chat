@@ -4,6 +4,8 @@ pub mod auth;
 pub mod clock;
 pub mod engine;
 pub mod error;
+pub mod profile;
+pub mod profile_msgs;
 pub mod pull;
 pub mod push;
 pub mod send;

@@ -305,3 +305,63 @@
   `--features gui` 时编译，headless/契约测试构建不链 tauri 全树。
 - 依赖源：本机 `~/.cargo/config.toml` 原不存在（E13），T10 补一份 gitignore 的机器环境配置
   （sparse `https://rsproxy.cn/index/`，实测 200）；镜像配置不进仓库、不写口令。
+
+## 16. M2 Batch E 存储与资料事实（T13–T15 固化）
+
+### 16.1 会话列表与未读（T13）
+
+- `conversations` 表在 `0001_init.sql` 建好（Batch D），`0003_profile_cache.sql` 只追加
+  `users`/`groups` 资料表与索引（forward-only，已发布脚本未改）。
+- 摘要列随最新消息更新：`last_seq/last_message_id/last_from_user/last_content_type/last_summary/last_ts`
+  仅在消息更新（`server_ts`/`local_ts` 更大，或同 ts 且 `seq` 更大）时覆盖；迟到旧消息不回退摘要。
+- 非文本消息摘要：有 `push_content` 取 `push_content`，否则占位 `[暂不支持的消息类型]`。
+- 未读唯一变更路径是 `ConversationStore::apply_message` 单事务：规则
+  `from != self && persist_flag == 3 && 非当前打开会话`；重复消息（insert 返回 None）不计数。
+- 当前打开会话用 meta 三键 `active_conv_type/active_conv_target/active_conv_line` 记录；
+  `mark_read` 清零未读、写 `read_seq`（只前进不回退）并置 active；`set_active(None)` 关闭。
+- 注记（E-OBS-1）：`mark_read` 无论 `read_seq` 新旧均清零 unread 并置 active——这是客户端本机
+  意图语义（用户打开会话即视为已读），`read_seq` 本身只前进不回退；后续产品如需按 `read_seq`
+  门控未读，在 M3 UI 层处理，不在存储层加条件。
+- 排序 `top DESC, last_ts DESC, last_seq DESC`（同 ts 用 seq 兜底）；`total_unread == Σ unread`。
+- 置顶/免打扰 M2 仅本地位（`top`/`mute` 列），UP/UG 服务端同步裁剪（E11，V1.1 评估）。
+
+### 16.2 历史分页与空洞标记（T14）
+
+- 分页游标 = 本地 `messages.seq`（IPC `beforeSeq` string）；`before_seq=None` 取最新页，
+  内部 `DESC+LIMIT` 后反转升序；只向前翻页。
+- gap 检测入口 `ImEngine::ingest_batch`：每个会话在本批的首条消息 `message_id` 与本地
+  `conversations.last_message_id` 不连续（`!= last+1` 且 `> last`）时置 `gap_before=1`，
+  并记 meta `gap_events`/`gap_last`；**只标记不补齐**（LRM 社区版不可用，E7）。
+- 注记：服务端 `message_id` 是全局 id（`MemoryMessagesStore` 注释：全局 id 增长速度远大于
+  个人 seq），按 `last+1` 判定在真实环境可能多标记；`gap_before` 仅作 UI 提示，不阻断分页。
+- 断线重连后 MP 增量经 engine 直接落库，与分页游标互不干扰（seq 自增，分页只读）。
+- 跟踪项（L1）：`ingest_batch` 的生产接线属 T18（headless ingest）；gap 置位验收入 T18 清单，
+  M2 仅提供批次入口与契约用例。
+
+### 16.3 资料缓存 UPUI/GPGI 与 TTL（T15）
+
+- 报文（字段号以 `WFCMessage.java` 为准）：
+  - `UserRequest{uid=1 required, update_dt=2}`；
+  - `UserInfo{uid=1 required, name=2, display_name=3, portrait=4, update_dt=10, gender=11, type=13, deleted=14}`；
+  - `UserResult{user=1 required message, code=2 required int32}`（0 成功 / 1 NotFound / 2 NotModified）；
+  - `PullUserRequest{request=1 repeated UserRequest}`（UPUI/GPGI 共用同一请求体）；
+  - `PullUserResult{result=1 repeated UserResult}`；
+  - `GroupInfo{target_id=1, name=2 required, portrait=3, owner=4, type=5 required, member_count=6, update_dt=8}`；
+  - `PullGroupInfoResult{info=1 repeated GroupInfo}`。
+- required 硬断言：`UserRequest{uid:""}`=`0a00`；`UserResult{user:空,code:0}`=`0a020a001000`；
+  `GroupInfo{name:"",type:0}`=`12002800`。
+- TTL：users 24h / groups 5min / NotFound 占位 10min（具名常量 `USER_TTL_MS`/`GROUP_TTL_MS`/
+  `NOT_FOUND_TTL_MS`）；`code=1` 写 `not_found=1` 占位（name=uid），10min 内不再请求；
+  `code=2 NotModified` 只刷 `fetched_at`，不覆盖缓存字段。
+- 拉取时机：会话首屏批量补齐 + 打开会话补缺 + 渲染缺失 debounce 200ms 合并，单批 ≤100；
+  GPGI 与 UPUI 共用 `PullUserRequest`（同一 encode 函数，防两套漂移）。
+- 请求风暴保护（R10）：debounce 合并 + 批量上限 + 失败退避 30s；TTL 命中不发请求。
+- GPGI 对 NotFound/NotModified 不返回条目（服务端只回 `update_dt` 更大的群），客户端对缺失
+  id 记 NotFound 占位，避免每屏重复请求。
+- 资料缺失时 UI 兜底：`UserProfile::display_name_or_uid`（display_name > name > uid）、
+  `GroupProfile::display_name_or_id`（name > group_id）。
+
+### 16.4 I2 全量归一（搭车）
+
+- `store::error::From<sqlx::Error>` 对 sqlite 主码 11(SQLITE_CORRUPT)/26(SQLITE_NOTADB)
+  全路径归一 `StoreError::Corrupt`；`store::db::normalize_sql_error` 收敛为薄封装。

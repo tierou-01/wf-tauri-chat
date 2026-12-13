@@ -1,5 +1,7 @@
-// WF-CUSTOM: 唯一入库编排层（消费 PushEvent -> 落库 -> 转发 EngineEvent；去重权威在 DB UNIQUE） [M2-T12]
+// WF-CUSTOM: 唯一入库编排层（消费 PushEvent -> 落库 -> 会话/未读/资料更新 -> 转发 EngineEvent） [M2-T12]
 // 边界：engine 不直接操作 MQTT；MS 直投 message_id=0 不入库，只发事件（草案 §4 口径）。
+// Batch E：T13 会话/未读、T14 gap 检测（ingest_batch 批次入口）、T15 资料缓存写库入口。
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, Notify};
@@ -7,20 +9,31 @@ use tokio::task::JoinHandle;
 
 use crate::im::clock::Clock;
 use crate::im::error::ImError;
+use crate::im::profile::ProfileCoordinator;
 use crate::im::push::PushEvent;
 use crate::im::session::ImSession;
 use crate::im::state::ConnState;
 use crate::pb::msgs::Message;
-use crate::store::conversation::ConversationRow;
-use crate::store::db::Db;
+use crate::store::conversation::{ConvKey, ConversationRow, ConversationStore};
+use crate::store::db::{Db, META_GAP_EVENTS, META_GAP_LAST};
 use crate::store::error::StoreError;
 use crate::store::message::{MessageStore, MsgStatus, StoredMessage};
+use crate::store::profile::{GroupProfile, ProfileStore, UserProfile};
 
-/// 资料类型（T15 用；本批只定义事件形状）。
+/// 资料类型（T15 用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileKind {
     User,
     Group,
+}
+
+/// 资料拉取批次（engine 唯一写库入口消费）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileBatch {
+    /// 用户资料批次
+    Users(Vec<UserProfile>),
+    /// 群资料批次
+    Groups(Vec<GroupProfile>),
 }
 
 /// 引擎配置（self_user 用于 is_from_self；clock 注入 local_ts）。
@@ -47,7 +60,7 @@ pub enum EngineEvent {
     MessageStored { seq: Option<i64>, message: Message },
     /// 重复消息（DB UNIQUE 命中）
     Duplicate { message_id: u64 },
-    /// 会话摘要更新（T13 填充后启用）
+    /// 会话摘要更新（T13）
     ConversationUpdated(ConversationRow),
     /// 资料缓存更新（T15）
     ProfileUpdated { kind: ProfileKind, ids: Vec<String> },
@@ -57,7 +70,7 @@ pub enum EngineEvent {
     State(ConnState),
     /// ROFL 被踢下线
     Kicked(String),
-    /// 入库失败（本批新增：错误需向上游传播，避免静默丢消息）
+    /// 入库失败（错误需向上游传播，避免静默丢消息）
     StoreFailed(StoreError),
 }
 
@@ -92,7 +105,7 @@ impl Drop for EngineHandle {
 }
 
 /// WF-CUSTOM: StoreError -> 诊断类别（不含路径/内容明文，避免日志泄露敏感信息） [M2-T11]
-fn store_error_category(err: &StoreError) -> String {
+pub(crate) fn store_error_category(err: &StoreError) -> String {
     match err {
         StoreError::Io { .. } => "io".to_string(),
         StoreError::Sql(kind) => format!("sql:{kind}"),
@@ -108,15 +121,22 @@ pub struct ImEngine {
     session: Arc<ImSession>,
     db: Arc<Db>,
     config: EngineConfig,
+    profile_coordinator: ProfileCoordinator,
 }
 
 impl ImEngine {
     /// 构造引擎（冻结 §3 签名）。
     pub fn new(session: Arc<ImSession>, db: Arc<Db>, config: EngineConfig) -> Self {
+        let profile_coordinator = ProfileCoordinator::new(
+            Arc::clone(&session),
+            Arc::clone(&db),
+            Arc::clone(&config.clock),
+        );
         Self {
             session,
             db,
             config,
+            profile_coordinator,
         }
     }
 
@@ -160,7 +180,7 @@ impl ImEngine {
         }
     }
 
-    /// 事件分发：消息入库，其余事件原样转发。
+    /// 事件分发：消息入库/会话更新，其余事件原样转发。
     async fn handle(&self, event: PushEvent) -> Vec<EngineEvent> {
         match event {
             PushEvent::Message(message) => self.ingest(message).await,
@@ -170,20 +190,64 @@ impl ImEngine {
         }
     }
 
-    /// 入库：message_id=0 只发事件；正常 id 走 DB UNIQUE 幂等。
+    /// 单条入库（spawn 路径；无批次边界，gap_before 保持 false）。
     async fn ingest(&self, message: Message) -> Vec<EngineEvent> {
+        self.ingest_one(message, false).await
+    }
+
+    /// 批次入库（T14 gap 检测入口）：每个会话在本批的首条消息与本地 last_message_id 不连续时置 gap_before。
+    ///
+    /// WF-CUSTOM: 只标记不补齐（LRM 社区版不可用，E7）；连续性按计划口径取 last+1，
+    /// 全局 message_id 增长快时可能多标记，gap_before 仅作 UI 提示（proto-spec §15 注记） [M2-T14]
+    pub async fn ingest_batch(&self, messages: &[Message]) -> Vec<EngineEvent> {
+        let mut seen: HashSet<ConvKey> = HashSet::new();
+        let mut events = Vec::new();
+        for message in messages {
+            let key = ConvKey::new(
+                message.conversation.r#type,
+                &message.conversation.target,
+                message.conversation.line,
+            );
+            let first_in_batch = seen.insert(key.clone());
+            let gap_before = if first_in_batch && message.message_id != 0 {
+                self.detect_gap(&key, message.message_id).await
+            } else {
+                false
+            };
+            events.extend(self.ingest_one(message.clone(), gap_before).await);
+        }
+        events
+    }
+
+    /// 入库单条：message_id=0 只发事件；正常 id 走 DB UNIQUE 幂等；新插入后更新会话/未读。
+    async fn ingest_one(&self, message: Message, gap_before: bool) -> Vec<EngineEvent> {
         if message.message_id == 0 {
             return vec![EngineEvent::MessageStored {
                 seq: None,
                 message,
             }];
         }
-        let stored = self.to_stored(&message);
+        let mut stored = self.to_stored(&message, gap_before);
         match MessageStore::insert(&self.db, &stored).await {
-            Ok(Some(seq)) => vec![EngineEvent::MessageStored {
-                seq: Some(seq),
-                message,
-            }],
+            Ok(Some(seq)) => {
+                stored.seq = Some(seq);
+                let mut events = vec![EngineEvent::MessageStored {
+                    seq: Some(seq),
+                    message,
+                }];
+                match ConversationStore::apply_message(
+                    &self.db,
+                    &stored,
+                    &self.config.self_user,
+                    self.config.clock.now_ms(),
+                )
+                .await
+                {
+                    Ok(row) => events.push(EngineEvent::ConversationUpdated(row)),
+                    Err(err) => events.push(EngineEvent::StoreFailed(err)),
+                }
+                events
+            }
             Ok(None) => vec![EngineEvent::Duplicate {
                 message_id: message.message_id,
             }],
@@ -191,8 +255,114 @@ impl ImEngine {
         }
     }
 
+    /// T14 gap 检测：本会话首条消息的 message_id 与本地 last_message_id 不连续 -> 置位并记 meta。
+    async fn detect_gap(&self, key: &ConvKey, message_id: u64) -> bool {
+        let row = match ConversationStore::get(&self.db, key.clone()).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return false,
+            Err(_) => return false,
+        };
+        if row.last_message_id == 0 || message_id <= row.last_message_id {
+            return false;
+        }
+        if message_id == row.last_message_id + 1 {
+            return false;
+        }
+        // 记 meta 事件（只报计数与 conv|message_id，不含内容明文）
+        let count = self
+            .db
+            .meta_get(META_GAP_EVENTS)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0)
+            + 1;
+        let _ = self.db.meta_set(META_GAP_EVENTS, &count.to_string()).await;
+        let _ = self
+            .db
+            .meta_set(META_GAP_LAST, &format!("{key}|{message_id}"))
+            .await;
+        true
+    }
+
+    /// 资料批次写库（T15；engine 是唯一写库入口）。
+    pub async fn apply_profiles(&self, batch: ProfileBatch) -> Vec<EngineEvent> {
+        let now = self.config.clock.now_ms();
+        match batch {
+            ProfileBatch::Users(profiles) => {
+                // WF-CUSTOM: 空 uid 不写缓存也不上报（畸形响应不产生 uid='' 行） [M2-E-J6]
+                let ids: Vec<String> = profiles
+                    .iter()
+                    .filter(|profile| !profile.uid.is_empty())
+                    .map(|profile| profile.uid.clone())
+                    .collect();
+                match ProfileStore::upsert_users(&self.db, &profiles, now).await {
+                    Ok(()) => vec![EngineEvent::ProfileUpdated {
+                        kind: ProfileKind::User,
+                        ids,
+                    }],
+                    Err(err) => vec![EngineEvent::StoreFailed(err)],
+                }
+            }
+            ProfileBatch::Groups(profiles) => {
+                // WF-CUSTOM: 空 group_id 不写缓存也不上报（畸形响应不产生 group_id='' 行） [M2-E-J6]
+                let ids: Vec<String> = profiles
+                    .iter()
+                    .filter(|profile| !profile.group_id.is_empty())
+                    .map(|profile| profile.group_id.clone())
+                    .collect();
+                match ProfileStore::upsert_groups(&self.db, &profiles, now).await {
+                    Ok(()) => vec![EngineEvent::ProfileUpdated {
+                        kind: ProfileKind::Group,
+                        ids,
+                    }],
+                    Err(err) => vec![EngineEvent::StoreFailed(err)],
+                }
+            }
+        }
+    }
+
+    /// 拉取并写用户资料（T15；TTL 命中不发请求，批量 ≤100，debounce 200ms）。
+    pub async fn refresh_users(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<UserProfile>, ImError> {
+        let profiles = self.profile_coordinator.request_users(ids).await?;
+        let now = self.config.clock.now_ms();
+        ProfileStore::upsert_users(&self.db, &profiles, now)
+            .await
+            .map_err(|err| {
+                // WF-CUSTOM: 只保留类别/操作，不透传 StoreError Display 全文（Io 文案含路径） [M2-E-J5]
+                ImError::Protocol(format!(
+                    "store: upsert_users {}",
+                    store_error_category(&err)
+                ))
+            })?;
+        Ok(profiles)
+    }
+
+    /// 拉取并写群资料（T15）。
+    pub async fn refresh_groups(
+        &self,
+        ids: &[String],
+    ) -> Result<Vec<GroupProfile>, ImError> {
+        let profiles = self.profile_coordinator.request_groups(ids).await?;
+        let now = self.config.clock.now_ms();
+        ProfileStore::upsert_groups(&self.db, &profiles, now)
+            .await
+            .map_err(|err| {
+                // WF-CUSTOM: 只保留类别/操作，不透传 StoreError Display 全文（Io 文案含路径） [M2-E-J5]
+                ImError::Protocol(format!(
+                    "store: upsert_groups {}",
+                    store_error_category(&err)
+                ))
+            })?;
+        Ok(profiles)
+    }
+
     /// pb Message -> 领域 StoredMessage（content_type 原样存，不在库内解释）。
-    fn to_stored(&self, message: &Message) -> StoredMessage {
+    fn to_stored(&self, message: &Message, gap_before: bool) -> StoredMessage {
         StoredMessage {
             seq: None,
             message_id: Some(message.message_id),
@@ -211,7 +381,7 @@ impl ImEngine {
             status: MsgStatus::Sent,
             error_code: None,
             is_from_self: message.from_user == self.config.self_user,
-            gap_before: false,
+            gap_before,
         }
     }
 }
