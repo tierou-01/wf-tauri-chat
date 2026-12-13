@@ -5,9 +5,8 @@
 ## 0. 状态
 
 - 本文件为 M1 协议事实固化：T2（AES/token）、T3（protobuf）、T4（MQTT 帧层）、
-  T5（传输/会话状态机）、T6（鉴权/连接编排）已固化；T7–T9 待补。
-- 待补章节（T9）：topic 表（MP/MS/MN/MGS/GMN/ROFL/GETTOKEN/UPUI/GC）、
-  MS ack 双 BE64 细节、推送分发时序。
+  T5（传输/会话状态机）、T6（鉴权/连接编排）、T7（推送分发/MP/MS）已固化；T8–T9 待补。
+- 待补章节（T9）：topic 表（GETTOKEN/UPUI/GC 等）、推送分发时序的完整回归。
 
 ## 1. AES 事实（T2 已固化）
 
@@ -108,7 +107,7 @@
   响应体解密失败 -> `Auth(TokenExpired)`；非 0 errorCode -> `Server(u8)`。
 - 错误码文案（照抄 wf-cli-chat ERRORS 子集）：245 用户被封(blocked)、246 在对方黑名单(in black list)、
   249 超时、250 频率超限、251 参数非法、253 不存在、254 未实现(not implement)。
-- MS ack（Batch C 用）：`code + BE64 messageId + BE64 timestamp`；本批次只记录格式，不实现。
+- MS ack：`code + BE64 messageId + BE64 timestamp`；Batch C1 已实现，见 §12.2。
 - 凭据纪律：测试凭据只从 `WF_TEST_MOBILE`/`WF_TEST_PASSWORD` 或 0600 文件读取；
   缺省时用例打印提示后跳过；禁止 argv 传凭据、禁止硬编码、禁止写入仓库文件。
 
@@ -146,3 +145,59 @@
   已具备该开关与 AES-256 分支，但 M1 未在启动路径接线）；留待后续批次。
 - 未接线时若服务端为 AES-256，token 解密与 CONNECT password 均会失败（表现为
   `Auth(TokenExpired)` 或 CONNACK 4），属部署配置不匹配，不是协议缺陷。
+
+## 12. 推送分发与 MP/MS 事实（T7 已固化）
+
+> 取证来源（只读）：`im-server/broker/src/main/java/io/moquette/spi/impl/MessagesPublisher.java`、
+> `PullMessageHandler.java`、`SendMessageHandler.java`、`Qos1PublishHandler.java`、
+> `win/liyufan/im/IMTopic.java`，以及 `wf-cli-chat/lib/wfc.mjs` 实测。
+
+### 12.1 topic 与分发语义
+
+| topic | 方向 | 语义 |
+|---|---|---|
+| MP | 客户端 -> 服务端 | 增量拉取（PullMessageRequest/PullMessageResult） |
+| MS | 双向 | 客户端发消息；服务端直投透传消息（明文 protobuf Message） |
+| MN | 服务端 -> 客户端 | NotifyMessage{type,head,target}，通知有新消息 |
+| MGS/GMN | 服务端 -> 客户端 | 群组通知，等价 PullType::Group |
+| ROFL | 服务端 -> 客户端 | 被踢下线通知（payload 为原因串，社区版为 "1"） |
+
+- MN 的 `NotifyMessage.type`：0=Pull_Normal、1=Pull_ChatRoom、2=Pull_Group；
+  MGS/GMN 一律按 PullType::Group 处理。
+- 单飞拉取：并发 notify 合并为单飞；首个拉取在途时到达的 notify 只置 pullAgain，
+  拉取完成后续拉一次（`MAX_PULL_ROUNDS=64` 防拉取风暴）。
+- pullAgain 续拉条件：期间有新 notify，或响应 `current < head`。
+- MS 直投：payload 为明文 protobuf `Message`；透传消息 `messageId=0`，不写入 SeenLru、
+  不去重错杀；正常 id 按 SeenLru（5000 条，溢出清理最旧）去重。
+- ROFL：`ConnState::Kicked` + `PushEvent::Kicked` + 主动断开。
+  社区版同 clientId 二次 CONNECT 会复用 session、不触发 kickoffSession；ROFL 的实际触发
+  是同平台不同 clientId 登录（`MemorySessionStore.updateOrCreateUserSession` 踢旧端）。
+- read_head：初值取 CONNACK 尾包 `msg_head`；拉取后仅当 `current > read_head` 才推进，
+  防服务端回退导致游标倒退。
+
+### 12.2 MS ack 双 BE64
+
+- PUBACK 尾包 = `[errorCode 1B][AES(data, secret)]`；MS 成功时 `data` 为 16B：
+  `BE64 messageId` + `BE64 timestamp`（毫秒）。
+- 非 0 errorCode -> `ImError::Server(u8)`，中文文案见 `im/error.rs`（245/246/249/250/251/253/254）。
+- `send_text` 组装：`MessageContent{type=0, searchable_content=全文, push_content=前 60 字符,
+  persist_flag=3}`（content 留空）；`Message{conversation, from_user, content}` 3 个 required 全上线。
+- `content` 留空对齐 oracle：正文契约位置是 `searchable_content`（wf-cli-chat `sendText` 不设
+  content，官方生态 decode 只读 searchableContent）；空串属 proto2 optional，不上线，
+  避免 64KB 限额三份计入。
+- `push_content` 按字符截断（非字节），避免 UTF-8 边界截断。
+
+### 12.3 PINGRESP 计数代次隔离（R5）
+
+- keepalive 的 PINGRESP 计数按连接代次隔离（watch 值 = `(generation, count)`）；
+  旧连接迟到的 PINGRESP 不得掩盖新连接的 miss。
+
+### 12.4 事件流与 MS ack 宽容语义（C1 修复注记）
+
+- **O1 初始连接不发 State(Connected)**：首次 `connect()` 成功只返回 CONNACK，不经事件流
+  发 `ClientEvent::Connected`/`PushEvent::State(Connected)`；仅重连路径（`reconnect_loop`
+  的 `establish` 成功）发 `Connected`。上层读取初始态一律用 `session.state()`，
+  不得等待事件流首帧。固化该语义，避免上层把「无 Connected 事件」误判为未连接。
+- **O2 MS ack 超长体宽容解析**：MS ack 响应体（AES 解密后）按前 16B 解析
+  `BE64 messageId + BE64 timestamp`，长度 >16B 时尾部忽略、不报错；长度 <16B 才报
+  `Protocol`。固化宽容语义，避免服务端追加字段导致客户端误判失败。

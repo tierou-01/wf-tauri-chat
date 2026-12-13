@@ -1,19 +1,37 @@
 // WF-CUSTOM: T5 传输与会话状态机用例（mock broker：CONNACK 尾包/PUBACK 配对/PING/半开/超时/退避） [M1-B1]
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
+use wf_tauri_chat_lib::crypto::aes;
+use wf_tauri_chat_lib::crypto::token::ImToken;
+use wf_tauri_chat_lib::im::auth::LoginResult;
 use wf_tauri_chat_lib::im::error::{AuthError, ImError};
+use wf_tauri_chat_lib::im::pull::{PullType, SeenLru, SEEN_LRU_CAPACITY};
+use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
+use wf_tauri_chat_lib::im::send::{build_text_message, Sent, PUSH_CONTENT_MAX_CHARS};
+use wf_tauri_chat_lib::im::session::ImSession;
+use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::mqtt::client::{
     reconnect_base_secs, reconnect_delay, ClientEvent, MqttClient, RECONNECT_BACKOFF_SECS,
     RECONNECT_JITTER_RATIO,
 };
 use wf_tauri_chat_lib::mqtt::packet::Packet;
-use wf_tauri_chat_lib::pb::msgs::ConnectAckPayload;
+use wf_tauri_chat_lib::pb::msgs::{
+    ConnectAckPayload, Conversation, Message, MessageContent, NotifyMessage, PullMessageResult,
+};
+use wf_tauri_chat_lib::pb::wire::{read_fields, WIRE_BYTES, WIRE_VARINT};
 
 async fn next_event(client: &mut MqttClient, timeout: Duration) -> Option<ClientEvent> {
-    tokio::time::timeout(timeout, client.events().recv())
+    tokio::time::timeout(
+        timeout,
+        client
+            .events()
+            .expect("测试未调用 take_events，事件流应存在")
+            .recv(),
+    )
         .await
         .ok()
         .flatten()
@@ -45,7 +63,15 @@ where
         if remaining.is_zero() {
             return None;
         }
-        match tokio::time::timeout(remaining, client.events().recv()).await {
+        match tokio::time::timeout(
+            remaining,
+            client
+                .events()
+                .expect("测试未调用 take_events，事件流应存在")
+                .recv(),
+        )
+        .await
+        {
             Ok(Some(event)) if pred(&event) => return Some(event),
             Ok(Some(_)) => continue,
             Ok(None) => return None,
@@ -409,7 +435,15 @@ async fn reconnect_while_alive_keeps_new_state() {
     let mut saw_reconnecting = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2400);
     while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(50), client.events().recv()).await {
+        match tokio::time::timeout(
+            Duration::from_millis(50),
+            client
+                .events()
+                .expect("测试未调用 take_events，事件流应存在")
+                .recv(),
+        )
+        .await
+        {
             Ok(Some(ClientEvent::Disconnected)) => {
                 saw_disconnected = true;
                 break;
@@ -602,7 +636,15 @@ async fn stale_keepalive_timeout_does_not_kill_new_connection() {
     let mut saw_disconnected = false;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
     while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(50), client.events().recv()).await {
+        match tokio::time::timeout(
+            Duration::from_millis(50),
+            client
+                .events()
+                .expect("测试未调用 take_events，事件流应存在")
+                .recv(),
+        )
+        .await
+        {
             Ok(Some(ClientEvent::Disconnected)) => {
                 saw_disconnected = true;
                 break;
@@ -659,4 +701,507 @@ async fn concurrent_publish_allocates_unique_packet_ids() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted.len(), ids.len(), "packetId 不得重复");
+}
+
+// ===== Batch C1 / T7：推送分发 + MP/MS + send_text 用例 =====
+
+fn c1_login(secret: &str) -> LoginResult {
+    LoginResult {
+        user_id: "SYNTH-user".to_string(),
+        token: "***".to_string(),
+        user_name: "SYNTH-name".to_string(),
+        portrait: String::new(),
+        register: false,
+        im_token: ImToken {
+            str_token: "SYNTH-strToken".to_string(),
+            secret: secret.to_string(),
+            db_secret: String::new(),
+        },
+    }
+}
+
+/// 建连并构造 ImSession（CONNACK 尾包从 broker 回包解码，供 read_head 初值）。
+async fn c1_session(broker: &MockBroker, secret: &str) -> Arc<ImSession> {
+    let mut client = MqttClient::new();
+    let ack = client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
+    let payload = if ack.payload.is_empty() {
+        ConnectAckPayload::default()
+    } else {
+        ConnectAckPayload::decode(&ack.payload).expect("CONNACK 尾包解码")
+    };
+    Arc::new(ImSession::new(
+        client,
+        secret.to_string(),
+        ack,
+        payload,
+        c1_login(secret),
+    ))
+}
+
+fn c1_puback_with_data(secret: &str, data: &[u8]) -> Vec<u8> {
+    let mut extra = vec![0x00];
+    extra.extend_from_slice(&aes::encrypt(data, secret, aes::current_hour()));
+    extra
+}
+
+fn c1_ms_ack_data(message_id: u64, timestamp: i64) -> Vec<u8> {
+    let mut data = Vec::with_capacity(16);
+    data.extend_from_slice(&message_id.to_be_bytes());
+    data.extend_from_slice(&timestamp.to_be_bytes());
+    data
+}
+
+fn c1_text_message(message_id: u64, text: &str) -> Message {
+    Message {
+        conversation: Conversation {
+            r#type: 0,
+            target: "wftest001".to_string(),
+            line: 0,
+        },
+        from_user: "echo_bot".to_string(),
+        content: MessageContent {
+            r#type: 0,
+            searchable_content: text.to_string(),
+            push_content: text.to_string(),
+            content: text.to_string(),
+            persist_flag: 3,
+            ..MessageContent::default()
+        },
+        message_id,
+        server_timestamp: 1_797_112_323_466,
+        ..Message::default()
+    }
+}
+
+async fn c1_wait_mp_count(broker: &MockBroker, at_least: usize, timeout: Duration) -> usize {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let count = broker
+            .received_frames()
+            .iter()
+            .filter(|p| matches!(p, Packet::Publish(p) if p.topic == "MP"))
+            .count();
+        if count >= at_least || tokio::time::Instant::now() >= deadline {
+            return count;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn c1_next_push(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<PushEvent>,
+    timeout: Duration,
+) -> Option<PushEvent> {
+    tokio::time::timeout(timeout, rx.recv()).await.ok().flatten()
+}
+
+/// MN 风暴：并发 3 次 notify（首个拉取在途时注入后两次）合并为 <=2 次 MP。
+#[tokio::test]
+async fn mn_storm_coalesces_to_at_most_two_pulls() {
+    let secret = "SYNTH-secret";
+    let empty = PullMessageResult {
+        messages: Vec::new(),
+        current: 0,
+        head: 0,
+    }
+    .encode();
+    let broker = MockBroker::start(BrokerConfig {
+        puback_delay_ms: 150,
+        puback_extra_by_topic: [("MP".to_string(), c1_puback_with_data(secret, &empty))]
+            .into_iter()
+            .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    let events = session.take_events().await;
+    let (dispatcher, push_rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    let notify = NotifyMessage {
+        r#type: 0,
+        head: 1,
+        target: String::new(),
+    }
+    .encode();
+    broker.publish("MN", &notify);
+    // 等首个 MP 在途（PUBACK 延迟 150ms），再注入两次 notify
+    let first = c1_wait_mp_count(&broker, 1, Duration::from_secs(2)).await;
+    assert!(first >= 1, "首个 notify 应触发 MP");
+    broker.publish("MN", &notify);
+    broker.publish("MN", &notify);
+    let count = c1_wait_mp_count(&broker, 2, Duration::from_secs(2)).await;
+    assert!(count <= 2, "并发 3 次 notify 应合并为 <=2 次 MP，实际 {count}");
+    assert_eq!(count, 2, "首个在途 + pullAgain 续拉应恰好 2 次 MP");
+    // 等过 PUBACK 延迟窗口，确认没有第三次 MP（Notify 合并不得留下额外 permit）
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let final_count = broker
+        .received_frames()
+        .iter()
+        .filter(|p| matches!(p, Packet::Publish(p) if p.topic == "MP"))
+        .count();
+    assert_eq!(final_count, 2, "并发 3 次 notify 不得触发第三次 MP");
+    handle.abort();
+    let _ = handle.await;
+    drop(push_rx);
+}
+
+/// pullAgain：响应 current<head 时续拉，直到 current==head。
+#[tokio::test]
+async fn pull_again_continues_when_current_less_than_head() {
+    let secret = "SYNTH-secret";
+    let first = PullMessageResult {
+        messages: vec![c1_text_message(1, "first")],
+        current: 1,
+        head: 2,
+    }
+    .encode();
+    let second = PullMessageResult {
+        messages: vec![c1_text_message(2, "second")],
+        current: 2,
+        head: 2,
+    }
+    .encode();
+    let broker = MockBroker::start(BrokerConfig {
+        puback_queue_by_topic: [(
+            "MP".to_string(),
+            vec![
+                c1_puback_with_data(secret, &first),
+                c1_puback_with_data(secret, &second),
+            ],
+        )]
+        .into_iter()
+        .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    let events = session.take_events().await;
+    let (dispatcher, mut push_rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    broker.publish(
+        "MN",
+        &NotifyMessage {
+            r#type: 0,
+            head: 2,
+            target: String::new(),
+        }
+        .encode(),
+    );
+    let mut ids = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while ids.len() < 2 && tokio::time::Instant::now() < deadline {
+        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+            ids.push(m.message_id);
+        }
+    }
+    assert_eq!(ids, vec![1, 2], "应收到两次续拉的消息");
+    assert_eq!(session.read_head(), 2, "read_head 应推进到 head");
+    let mp_count = broker
+        .received_frames()
+        .iter()
+        .filter(|p| matches!(p, Packet::Publish(p) if p.topic == "MP"))
+        .count();
+    assert_eq!(mp_count, 2, "current<head 应触发第二次 MP");
+    handle.abort();
+    let _ = handle.await;
+}
+
+/// read_head 不回退：响应 current<read_head 时游标保持原值。
+#[tokio::test]
+async fn read_head_does_not_regress_on_lower_current() {
+    let secret = "SYNTH-secret";
+    let payload = ConnectAckPayload {
+        msg_head: 10,
+        ..ConnectAckPayload::default()
+    }
+    .encode();
+    let result = PullMessageResult {
+        messages: Vec::new(),
+        current: 5,
+        head: 10,
+    }
+    .encode();
+    let broker = MockBroker::start(BrokerConfig {
+        connack_payload: payload,
+        puback_extra_by_topic: [("MP".to_string(), c1_puback_with_data(secret, &result))]
+            .into_iter()
+            .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    assert_eq!(session.read_head(), 10, "read_head 初值来自 CONNACK msg_head");
+    let pulled = session.pull_messages(PullType::Normal).await.expect("pull");
+    assert_eq!(pulled.current, 5);
+    assert_eq!(pulled.head, 10);
+    assert_eq!(session.read_head(), 10, "current<read_head 不得回退游标");
+}
+
+/// MS 直投：messageId=0 不去重；正常 id 重复去重。
+#[tokio::test]
+async fn ms_direct_zero_id_not_deduped_and_duplicate_id_deduped() {
+    let secret = "SYNTH-secret";
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let session = c1_session(&broker, secret).await;
+    let events = session.take_events().await;
+    let (dispatcher, mut push_rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    let zero = c1_text_message(0, "transparent");
+    let dup = c1_text_message(123, "persist");
+    broker.publish("MS", &zero.encode());
+    broker.publish("MS", &zero.encode());
+    broker.publish("MS", &dup.encode());
+    broker.publish("MS", &dup.encode());
+
+    let mut zero_count = 0usize;
+    let mut dup_count = 0usize;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while (zero_count < 2 || dup_count < 1) && tokio::time::Instant::now() < deadline {
+        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+            if m.message_id == 0 {
+                zero_count += 1;
+            } else if m.message_id == 123 {
+                dup_count += 1;
+            }
+        }
+    }
+    assert_eq!(zero_count, 2, "messageId=0 不得去重");
+    assert_eq!(dup_count, 1, "重复 messageId 应去重");
+    handle.abort();
+    let _ = handle.await;
+}
+
+/// SeenLru：容量 5000；溢出清理最旧；message_id=0 不写入。
+#[test]
+fn seen_lru_overflow_evicts_oldest() {
+    assert_eq!(SEEN_LRU_CAPACITY, 5000);
+    let mut seen = SeenLru::new(3);
+    assert!(seen.insert(1));
+    assert!(seen.insert(2));
+    assert!(seen.insert(3));
+    assert!(seen.insert(4), "新 id 应插入");
+    assert_eq!(seen.len(), 3, "溢出后保持容量");
+    assert!(seen.insert(1), "最旧的 1 已被清理，可重新插入");
+    assert!(!seen.insert(3), "仍在集合中的 3 应判重");
+    assert!(seen.insert(0), "message_id=0 永远视为新消息");
+    assert!(seen.insert(0), "message_id=0 不写入集合");
+    assert_eq!(seen.len(), 3, "0 值不得占容量");
+}
+
+/// ROFL -> Kicked 事件 + ConnState::Kicked + 主动断开。
+#[tokio::test]
+async fn rofl_kicks_and_disconnects() {
+    let secret = "SYNTH-secret";
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let session = c1_session(&broker, secret).await;
+    let events = session.take_events().await;
+    let (dispatcher, mut push_rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    broker.publish("ROFL", b"1");
+    let event = c1_next_push(&mut push_rx, Duration::from_secs(2)).await;
+    assert_eq!(event, Some(PushEvent::Kicked("1".to_string())));
+    assert_eq!(session.state().conn, ConnState::Kicked);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while session.is_connected().await && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!session.is_connected().await, "ROFL 后应主动断开");
+    handle.abort();
+    let _ = handle.await;
+}
+
+/// send_text 黄金断言：MessageContent/Message 字段号与 proto-spec §4 一致；ack 双 BE64 解析。
+#[tokio::test]
+async fn send_text_golden_encoding_and_ack() {
+    let secret = "SYNTH-secret";
+    let message_id = 4_611_686_018_427_387_905u64;
+    let timestamp = 1_797_112_323_466i64;
+    let broker = MockBroker::start(BrokerConfig {
+        puback_extra_by_topic: [(
+            "MS".to_string(),
+            c1_puback_with_data(secret, &c1_ms_ack_data(message_id, timestamp)),
+        )]
+        .into_iter()
+        .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    let sent = session
+        .send_text(0, "wftest001", "hello", 0)
+        .await
+        .expect("send_text");
+    assert_eq!(
+        sent,
+        Sent {
+            message_id,
+            server_timestamp: timestamp
+        }
+    );
+
+    let frames = broker.received_frames();
+    let publish = frames
+        .iter()
+        .find_map(|p| match p {
+            Packet::Publish(p) if p.topic == "MS" => Some(p),
+            _ => None,
+        })
+        .expect("broker 应收到 MS PUBLISH");
+    let plain = aes::decrypt(&publish.payload, secret, aes::current_hour(), true)
+        .expect("MS 请求体应可解密");
+    let message = Message::decode(&plain).expect("MS 请求体解码");
+    assert_eq!(message.conversation.r#type, 0);
+    assert_eq!(message.conversation.target, "wftest001");
+    assert_eq!(message.conversation.line, 0);
+    assert_eq!(message.from_user, "SYNTH-user");
+    assert_eq!(message.content.r#type, 0);
+    assert_eq!(message.content.searchable_content, "hello");
+    assert_eq!(message.content.push_content, "hello");
+    assert_eq!(message.content.content, "", "content 留空（对齐 oracle）");
+    assert_eq!(message.content.persist_flag, 3);
+
+    // 字段号硬断言：Message 1/2/3；Conversation 1/2/3；MessageContent 1/2/3/8（content 留空不上线）
+    let fields = read_fields(&plain).expect("Message wire");
+    let numbers: Vec<u32> = fields.iter().map(|f| f.no).collect();
+    assert_eq!(numbers, vec![1, 2, 3], "Message required 字段号");
+    let conv = fields
+        .iter()
+        .find(|f| f.no == 1 && f.wire == WIRE_BYTES)
+        .and_then(|f| f.as_bytes())
+        .expect("conversation");
+    let conv_numbers: Vec<u32> = read_fields(conv).expect("Conversation wire").iter().map(|f| f.no).collect();
+    assert_eq!(conv_numbers, vec![1, 2, 3], "Conversation required 字段号");
+    let content = fields
+        .iter()
+        .find(|f| f.no == 3 && f.wire == WIRE_BYTES)
+        .and_then(|f| f.as_bytes())
+        .expect("content");
+    let content_fields = read_fields(content).expect("MessageContent wire");
+    let content_numbers: Vec<u32> = content_fields.iter().map(|f| f.no).collect();
+    assert_eq!(content_numbers, vec![1, 2, 3, 8], "MessageContent 字段号（content 留空不上线）");
+    assert_eq!(
+        content_fields
+            .iter()
+            .find(|f| f.no == 1 && f.wire == WIRE_VARINT)
+            .and_then(|f| f.as_varint()),
+        Some(0),
+        "type=0 必须上线"
+    );
+    assert_eq!(
+        content_fields
+            .iter()
+            .find(|f| f.no == 8 && f.wire == WIRE_VARINT)
+            .and_then(|f| f.as_varint()),
+        Some(3),
+        "persist_flag=3"
+    );
+
+    // 黄金字节：build_text_message(0,"u1","me","hi",0) 的完整编码
+    let golden = build_text_message(0, "u1", "me", "hi", 0).encode();
+    assert_eq!(
+        hex::encode(&golden),
+        "0a08080012027531180012026d651a0c0800120268691a0268694003",
+        "Message 黄金编码与 proto-spec §4 字段号一致（content 留空不上线）"
+    );
+}
+
+/// push_content 截断到 <=60 字符；searchable 保留全文，content 留空。
+#[test]
+fn send_text_truncates_push_content_to_60_chars() {
+    let text = "a".repeat(100);
+    let message = build_text_message(0, "u1", "me", &text, 0);
+    assert_eq!(message.content.searchable_content.len(), 100);
+    assert_eq!(message.content.content.len(), 0, "content 留空");
+    assert_eq!(message.content.push_content.chars().count(), PUSH_CONTENT_MAX_CHARS);
+    assert_eq!(message.content.push_content, "a".repeat(60));
+}
+
+/// 非 0 MS code -> ImError::Server(u8)，中文文案按 ERRORS 表。
+#[tokio::test]
+async fn send_text_nonzero_code_maps_server_error() {
+    let secret = "SYNTH-secret";
+    let broker = MockBroker::start(BrokerConfig {
+        puback_extra_by_topic: [("MS".to_string(), vec![245])].into_iter().collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    let err = session
+        .send_text(0, "wftest001", "hello", 0)
+        .await
+        .expect_err("245 应失败");
+    assert_eq!(err, ImError::Server(245));
+    assert!(err.to_string().contains("用户被封"), "实际 {err}");
+}
+
+/// 「发 -> 收 -> 拉」mock 时序：send_text -> MS 直投 -> MN 触发 MP 增量。
+#[tokio::test]
+async fn send_recv_pull_sequence() {
+    let secret = "SYNTH-secret";
+    let pulled = c1_text_message(1, "pulled");
+    let pull_result = PullMessageResult {
+        messages: vec![pulled.clone()],
+        current: 1,
+        head: 1,
+    }
+    .encode();
+    let broker = MockBroker::start(BrokerConfig {
+        puback_extra_by_topic: [
+            (
+                "MS".to_string(),
+                c1_puback_with_data(secret, &c1_ms_ack_data(42, 1_234_567_890)),
+            ),
+            ("MP".to_string(), c1_puback_with_data(secret, &pull_result)),
+        ]
+        .into_iter()
+        .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = c1_session(&broker, secret).await;
+    let events = session.take_events().await;
+    let (dispatcher, mut push_rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    let sent = session
+        .send_text(0, "echo_bot", "out", 0)
+        .await
+        .expect("send_text");
+    assert_eq!(sent.message_id, 42);
+    assert_eq!(sent.server_timestamp, 1_234_567_890);
+
+    let direct = c1_text_message(0, "direct");
+    broker.publish("MS", &direct.encode());
+    broker.publish(
+        "MN",
+        &NotifyMessage {
+            r#type: 0,
+            head: 1,
+            target: String::new(),
+        }
+        .encode(),
+    );
+
+    let mut received = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while received.len() < 2 && tokio::time::Instant::now() < deadline {
+        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+            received.push(m);
+        }
+    }
+    assert_eq!(received.len(), 2, "应收到直投 + 拉取两条消息");
+    assert_eq!(received[0].message_id, 0);
+    assert_eq!(received[0].content.searchable_content, "direct");
+    assert_eq!(received[1].message_id, 1);
+    assert_eq!(received[1].content.searchable_content, "pulled");
+    assert_eq!(session.read_head(), 1);
+    handle.abort();
+    let _ = handle.await;
 }

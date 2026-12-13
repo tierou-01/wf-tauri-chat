@@ -134,7 +134,9 @@ struct ClientInner {
     /// shutdown 唤醒信号（计数递增）：唤醒退避睡眠中的 reconnect_loop 与 keepalive [B1/B4]
     shutdown_tx: watch::Sender<u64>,
     close_tx: watch::Sender<bool>,
-    pingresp_tx: watch::Sender<u32>,
+    /// WF-CUSTOM: PINGRESP 计数按连接代次隔离（值 = (generation, count)），
+    /// 旧连接迟到的 PINGRESP 不得掩盖新连接的 miss [R5]
+    pingresp_tx: watch::Sender<(u64, u32)>,
 }
 
 impl ClientInner {
@@ -282,7 +284,8 @@ async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader, generat
                     }
                     Ok(Packet::PingResp) => {
                         let next = inner.pingresp_count.fetch_add(1, Ordering::Relaxed) + 1;
-                        let _ = inner.pingresp_tx.send_replace(next);
+                        // WF-CUSTOM: 带上本读循环的代次，keepalive 只认本代次的计数 [R5]
+                        let _ = inner.pingresp_tx.send_replace((generation, next));
                         let _ = inner.events_tx.send(ClientEvent::PingResp);
                     }
                     Ok(Packet::Disconnect) => break,
@@ -387,8 +390,15 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
     };
     let mut pingresp_rx = inner.pingresp_tx.subscribe();
     let mut shutdown_rx = inner.shutdown_tx.subscribe();
-    // WF-CUSTOM: 记录上次读取的 PINGRESP 计数，用差值判定响应（watch 短窗口合并不会多记 miss） [B5]
-    let mut last_seen = *pingresp_rx.borrow_and_update();
+    // WF-CUSTOM: 记录本代次上次读取的 PINGRESP 计数，用差值判定响应（watch 短窗口合并不会多记 miss） [B5]
+    // WF-CUSTOM: 计数按代次隔离——旧连接迟到的 PINGRESP 代次不匹配，不计入本连接 [R5]
+    let mut last_seen = 0u32;
+    {
+        let (resp_gen, count) = *pingresp_rx.borrow_and_update();
+        if resp_gen == generation {
+            last_seen = count;
+        }
+    }
     let mut misses = 0u32;
     loop {
         // WF-CUSTOM: 订阅可能晚于 shutdown 广播，先看当前状态再等变更 [B4]
@@ -434,7 +444,8 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
         // 计数差值判定：窗口内到达的 PINGRESP 即使被 watch 合并，也能在下一轮立即识别
         let wait_resp = async {
             loop {
-                if *pingresp_rx.borrow_and_update() > last_seen {
+                let (resp_gen, count) = *pingresp_rx.borrow_and_update();
+                if resp_gen == generation && count > last_seen {
                     return true;
                 }
                 if pingresp_rx.changed().await.is_err() {
@@ -444,7 +455,10 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
         };
         match tokio::time::timeout(interval, wait_resp).await {
             Ok(true) => {
-                last_seen = *pingresp_rx.borrow();
+                let (resp_gen, count) = *pingresp_rx.borrow();
+                if resp_gen == generation {
+                    last_seen = count;
+                }
                 misses = 0;
             }
             Ok(false) => return,
@@ -472,7 +486,9 @@ async fn keepalive_loop(inner: Arc<ClientInner>, generation: u64) {
 /// MQTT 会话客户端（冻结签名：connect(ConnectOpts)->ConnAck / publish / events）
 pub struct MqttClient {
     inner: Arc<ClientInner>,
-    events_rx: mpsc::UnboundedReceiver<ClientEvent>,
+    // WF-CUSTOM: 事件接收端 Option 化——take_events 取走后置 None，通道随之关闭，
+    // 避免哑接收端滞留导致 ClientEvent 无界积压 [M1-C1]
+    events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
 }
 
 impl MqttClient {
@@ -480,7 +496,7 @@ impl MqttClient {
     pub fn new() -> Self {
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (close_tx, _) = watch::channel(false);
-        let (pingresp_tx, _) = watch::channel(0u32);
+        let (pingresp_tx, _) = watch::channel((0u64, 0u32));
         let (read_done_tx, _) = watch::channel(0u64);
         let (shutdown_tx, _) = watch::channel(0u64);
         let inner = Arc::new(ClientInner {
@@ -502,7 +518,7 @@ impl MqttClient {
         });
         Self {
             inner,
-            events_rx,
+            events_rx: Some(events_rx),
         }
     }
 
@@ -575,7 +591,16 @@ impl MqttClient {
             retain: false,
         });
         if let Some(id) = packet_id {
-            let rx = rx.expect("QoS1 已建立 oneshot 接收端");
+            // WF-CUSTOM: 去掉 expect，改为显式错误分支（不可达但保持无 panic）[C1-G1]
+            let rx = match rx {
+                Some(rx) => rx,
+                None => {
+                    if let Ok(mut map) = self.inner.pending.lock() {
+                        map.remove(&id);
+                    }
+                    return Err(ImError::Protocol("QoS1 缺少 oneshot 接收端".to_string()));
+                }
+            };
             let write_result = {
                 let mut guard = self.inner.writer.lock().await;
                 match guard.as_mut() {
@@ -615,8 +640,18 @@ impl MqttClient {
     }
 
     /// 会话层事件流（服务端直投 PUBLISH + 连接状态）。
-    pub fn events(&mut self) -> &mut mpsc::UnboundedReceiver<ClientEvent> {
-        &mut self.events_rx
+    ///
+    /// WF-CUSTOM: 返回 Option 而非 expect，避免产品代码 panic [C1-G1]。
+    /// 与 [`Self::take_events`] 互斥：接收端被 take_events 取走后本方法返回 `None`，
+    /// 调用方需自行处理（会话层已改用 take_events，src/ 内无其他调用者）。
+    pub fn events(&mut self) -> Option<&mut mpsc::UnboundedReceiver<ClientEvent>> {
+        self.events_rx.as_mut()
+    }
+
+    /// WF-CUSTOM: 取走事件流接收端并置 None；接收端 drop 后通道关闭，read_loop 的
+    /// `let _ = events_tx.send(..)` 变为 no-op，不再积压 ClientEvent [M1-C1]
+    pub fn take_events(&mut self) -> Option<mpsc::UnboundedReceiver<ClientEvent>> {
+        self.events_rx.take()
     }
 
     /// 当前 Pending 表项数（诊断/测试断言超时清理）。

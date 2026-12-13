@@ -3,13 +3,19 @@
 //   - 业务请求：PUBLISH(topic, AESEncrypt(proto, secret), QoS1)，响应在 PUBACK 尾包；
 //   - PUBACK 尾包 = [errorCode 1B][AES(data, secret)]，仅 GETTOKEN 用内置默认 key；
 //   - CONNACK 尾包 = ConnectAckPayload（protobuf，全 optional）。
-// Batch C（pull_messages/send_text）按计划延后，本批次不实现半成品。
+// Batch C（pull_messages/send_text/push）在 pull.rs/send.rs/push.rs 以 impl 扩展。
+use std::sync::Mutex as StdMutex;
+
 use bytes::Bytes;
+use tokio::sync::mpsc;
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::config::Config;
 use crate::crypto::aes;
 use crate::im::auth::{build_connect_password, login_pwd, LoginResult};
 use crate::im::error::{AuthError, ImError};
+use crate::im::pull::{SeenLru, SEEN_LRU_CAPACITY};
+use crate::im::state::{ConnState, SessionState};
 use crate::mqtt::client::{ClientEvent, ConnectOpts, MqttClient};
 use crate::mqtt::packet::ConnAck;
 use crate::pb::msgs::ConnectAckPayload;
@@ -18,13 +24,18 @@ use crate::store::cred::Cred;
 /// GETTOKEN topic：响应体用内置默认 key 解密（user_key 传空串）
 pub const GETTOKEN_TOPIC: &str = "GETTOKEN";
 
-/// IM 会话：持有 MQTT 客户端、session secret 与 CONNACK 尾包。
+/// IM 会话：持有 MQTT 客户端、session secret、CONNACK 尾包与内存态。
+///
+/// WF-CUSTOM: M1-C1 起 client 包在 tokio Mutex 中，使 ImSession 可被 Arc 共享：
+/// push 分发、pull、send 可并发调用；disconnect/take_events 也经同一把锁串行化。
 pub struct ImSession {
-    client: MqttClient,
+    client: AsyncMutex<MqttClient>,
     secret: String,
     conn_ack: ConnAck,
     connect_ack_payload: ConnectAckPayload,
     login: LoginResult,
+    state: StdMutex<SessionState>,
+    seen: StdMutex<SeenLru>,
 }
 
 impl ImSession {
@@ -47,12 +58,21 @@ impl ImSession {
             ConnectAckPayload::decode(&conn_ack.payload)
                 .map_err(|e| ImError::Protocol(format!("CONNACK 尾包解码失败: {e}")))?
         };
+        let state = SessionState {
+            read_head: connect_ack_payload.msg_head,
+            server_time: connect_ack_payload.server_time,
+            node_addr: connect_ack_payload.node_addr.clone(),
+            node_port: connect_ack_payload.node_port.max(0) as u16,
+            conn: ConnState::Connected,
+        };
         Ok(Self {
-            client,
+            client: AsyncMutex::new(client),
             secret: login.im_token.secret.clone(),
             conn_ack,
             connect_ack_payload,
             login,
+            state: StdMutex::new(state),
+            seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
         })
     }
 
@@ -64,12 +84,21 @@ impl ImSession {
         connect_ack_payload: ConnectAckPayload,
         login: LoginResult,
     ) -> Self {
+        let state = SessionState {
+            read_head: connect_ack_payload.msg_head,
+            server_time: connect_ack_payload.server_time,
+            node_addr: connect_ack_payload.node_addr.clone(),
+            node_port: connect_ack_payload.node_port.max(0) as u16,
+            conn: ConnState::Connected,
+        };
         Self {
-            client,
+            client: AsyncMutex::new(client),
             secret,
             conn_ack,
             connect_ack_payload,
             login,
+            state: StdMutex::new(state),
+            seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
         }
     }
 
@@ -77,7 +106,10 @@ impl ImSession {
     /// 返回 Ok(None) 表示 code=0 且无响应体；非 0 code 映射 Server(u8)。
     pub async fn request(&self, topic: &str, data: &[u8]) -> Result<Option<Bytes>, ImError> {
         let payload = aes::encrypt(data, &self.secret, aes::current_hour());
-        let resp = self.client.publish(topic, &payload, 1).await?;
+        let resp = {
+            let client = self.client.lock().await;
+            client.publish(topic, &payload, 1).await?
+        };
         if resp.is_empty() {
             return Ok(None);
         }
@@ -99,6 +131,77 @@ impl ImSession {
         Ok(Some(Bytes::from(plain)))
     }
 
+    /// WF-CUSTOM: 取出 MQTT 事件流（push 分发专用）。取走后 client 内接收端置 None，
+    /// 通道关闭、read_loop 的 send 变为 no-op，不再积压事件；二次取走返回已关闭哑接收端 [M1-C1]
+    pub async fn take_events(&self) -> mpsc::UnboundedReceiver<ClientEvent> {
+        let mut client = self.client.lock().await;
+        match client.take_events() {
+            Some(rx) => rx,
+            None => {
+                let (_, dummy) = mpsc::unbounded_channel();
+                dummy
+            }
+        }
+    }
+
+    /// 主动断开（ROFL/上层 disconnect 共用）。
+    pub async fn disconnect(&self) {
+        let mut client = self.client.lock().await;
+        client.disconnect().await;
+        self.set_conn(ConnState::Disconnected);
+    }
+
+    /// 当前是否已连接（诊断/测试断言）。
+    pub async fn is_connected(&self) -> bool {
+        let client = self.client.lock().await;
+        client.is_connected()
+    }
+
+    /// 会话内存态快照（read_head/server_time/node/conn）。
+    pub fn state(&self) -> SessionState {
+        match self.state.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// 设置连接状态。
+    pub fn set_conn(&self, conn: ConnState) {
+        let mut guard = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.conn = conn;
+    }
+
+    /// 当前 read_head（消息游标）。
+    pub fn read_head(&self) -> u64 {
+        match self.state.lock() {
+            Ok(guard) => guard.read_head,
+            Err(poisoned) => poisoned.into_inner().read_head,
+        }
+    }
+
+    /// WF-CUSTOM: read_head 推进保护——只有 current > read_head 才前进，防回退 [M1-C1]
+    pub fn advance_read_head(&self, current: u64) {
+        let mut guard = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if current > guard.read_head {
+            guard.read_head = current;
+        }
+    }
+
+    /// WF-CUSTOM: SeenLru 去重入口（message_id=0 不写入、不去重错杀） [M1-C1]
+    pub fn seen_insert(&self, message_id: u64) -> bool {
+        let mut guard = match self.seen.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.insert(message_id)
+    }
+
     pub fn conn_ack(&self) -> &ConnAck {
         &self.conn_ack
     }
@@ -109,13 +212,5 @@ impl ImSession {
 
     pub fn login_result(&self) -> &LoginResult {
         &self.login
-    }
-
-    pub fn client(&self) -> &MqttClient {
-        &self.client
-    }
-
-    pub fn events(&mut self) -> &mut tokio::sync::mpsc::UnboundedReceiver<ClientEvent> {
-        self.client.events()
     }
 }

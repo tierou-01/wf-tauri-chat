@@ -147,7 +147,11 @@ fn craft_token(plain: &str, enc_hour: u32) -> String {
 
 fn drain_events(client: &mut MqttClient) -> Vec<ClientEvent> {
     let mut out = Vec::new();
-    while let Ok(ev) = client.events().try_recv() {
+    while let Ok(ev) = client
+        .events()
+        .expect("测试未调用 take_events，事件流应存在")
+        .try_recv()
+    {
         out.push(ev);
     }
     out
@@ -163,7 +167,15 @@ where
         if remaining.is_zero() {
             return None;
         }
-        match tokio::time::timeout(remaining, client.events().recv()).await {
+        match tokio::time::timeout(
+            remaining,
+            client
+                .events()
+                .expect("测试未调用 take_events，事件流应存在")
+                .recv(),
+        )
+        .await
+        {
             Ok(Some(ev)) if pred(&ev) => return Some(ev),
             Ok(Some(_)) => continue,
             Ok(None) => return None,

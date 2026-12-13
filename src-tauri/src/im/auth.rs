@@ -137,6 +137,8 @@ pub fn build_connect_password(token: &ImToken) -> Vec<u8> {
 }
 
 /// WF-CUSTOM: 可注入 now_hour 的变体（固定时钟/测试用），消除小时翻转窗口的断言跳过 [B7]
+/// WF-CUSTOM: 收敛公开 API 面——保留 pub 供集成测试使用，但标记 doc(hidden) [R4]
+#[doc(hidden)]
 pub fn build_connect_password_at(token: &ImToken, now_hour: u32) -> Vec<u8> {
     aes::encrypt(token.str_token.as_bytes(), &token.secret, now_hour)
 }
