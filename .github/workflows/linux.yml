@@ -1,0 +1,81 @@
+# WF-CUSTOM: wf-tauri-chat M1 Linux CI 骨架（build/test/fmt/secret-scan） [M1-C2]
+# 本机无 runner/remote，不要求可运行；YAML 语法必须有效。
+# 说明：cargo fmt/clippy 组件缺失时如实标注跳过（先探测版本）；secret 扫描复用
+# gen-golden.mjs 的 scanSecrets 思路（SYNTH- 例外规则与 fixtures 一致）。
+name: linux
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo build (lib + wf-headless)
+        working-directory: src-tauri
+        run: cargo build --lib --bin wf-headless
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo test (contract_* + mock broker; live 用例 #[ignore] 默认不跑)
+        working-directory: src-tauri
+        run: cargo test
+
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo fmt --check (rustfmt 缺失时跳过)
+        working-directory: src-tauri
+        run: |
+          if cargo fmt --version >/dev/null 2>&1; then
+            cargo fmt --check
+          else
+            echo "rustfmt 组件缺失，跳过 cargo fmt --check"
+          fi
+      - name: cargo clippy (clippy 缺失时跳过)
+        working-directory: src-tauri
+        run: |
+          if cargo clippy --version >/dev/null 2>&1; then
+            cargo clippy --lib --bin wf-headless -- -D warnings
+          else
+            echo "clippy 组件缺失，跳过 cargo clippy"
+          fi
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: grep secret patterns (private key / api key shape)
+        run: |
+          # WF-CUSTOM: fail-closed 语义——0 行命中（exit 1）才是 clean；命中（exit 0）与
+          # 扫描失败（exit 2，如 -- 误置/目录不可读）一律判失败 [M1-C2]
+          set +e
+          # 模式以 '-' 开头（-----BEGIN），必须用 -e 显式绑定，否则 grep 会当作选项（exit 2）
+          grep -RInE --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules \
+            -e '-----BEGIN (RSA|OPENSSH|EC|DSA|PRIVATE)|(sk|pk)_[A-Za-z0-9]{20,}' .
+          ret=$?
+          if [ "$ret" -eq 0 ]; then
+            echo "命中疑似密钥模式，拒绝"
+            exit 1
+          elif [ "$ret" -eq 1 ]; then
+            echo "grep secret patterns: clean"
+          else
+            echo "grep 扫描失败（exit $ret），fail-closed 拒绝"
+            exit 1
+          fi
+      - name: gen-golden scanSecrets + idempotency (--check)
+        run: node scripts/gen-golden.mjs --check

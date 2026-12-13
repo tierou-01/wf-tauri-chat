@@ -5,8 +5,10 @@
 ## 0. 状态
 
 - 本文件为 M1 协议事实固化：T2（AES/token）、T3（protobuf）、T4（MQTT 帧层）、
-  T5（传输/会话状态机）、T6（鉴权/连接编排）、T7（推送分发/MP/MS）已固化；T8–T9 待补。
-- 待补章节（T9）：topic 表（GETTOKEN/UPUI/GC 等）、推送分发时序的完整回归。
+  T5（传输/会话状态机）、T6（鉴权/连接编排）、T7（推送分发/MP/MS）、T8（IPC 骨架/headless）、
+  T9（规格固化/契约回归）已固化。
+- T9 补齐：§13 topic 表与鉴权流、§14 契约回归入口；§4/§5/§7/§8/§12 的 required 清单、
+  尾包格式、默认 key 事实已复核齐备。
 
 ## 1. AES 事实（T2 已固化）
 
@@ -201,3 +203,64 @@
 - **O2 MS ack 超长体宽容解析**：MS ack 响应体（AES 解密后）按前 16B 解析
   `BE64 messageId + BE64 timestamp`，长度 >16B 时尾部忽略、不报错；长度 <16B 才报
   `Protocol`。固化宽容语义，避免服务端追加字段导致客户端误判失败。
+
+## 13. topic 表与鉴权流（T9 固化）
+
+> 取证来源（只读）：`im-server/broker/src/main/java/win/liyufan/im/IMTopic.java`、
+> `io/moquette/imhandler/{GetTokenHandler,GetUserInfoHandler,CreateGroupHandler}.java`、
+> `io/moquette/spi/impl/{MessagesPublisher,Qos1PublishHandler}.java`，以及
+> `wf-cli-chat/lib/wfc.mjs` 实测。topic 名以 `IMTopic.java` 为唯一权威。
+
+### 13.1 topic 表（M1 相关子集）
+
+| topic | 方向 | 语义 | 报文/响应 |
+|---|---|---|---|
+| MP | 客户端 -> 服务端 | 增量拉取消息 | `PullMessageRequest{id,type,delay}` -> `PullMessageResult{message,current,head}` |
+| MS | 双向 | 客户端发消息；服务端直投透传消息 | 请求 `Message{conversation,from_user,content}`；直投明文 `Message`（透传 `messageId=0`） |
+| MN | 服务端 -> 客户端 | 新消息通知 | `NotifyMessage{type,head,target}`；`type` 对齐 PullType（0 Normal / 1 ChatRoom / 2 Group） |
+| MGS/GMN | 客户端兼容处理 | 群组通知别名（客户端按 `PullType::Group` 处理）；im-server 社区版未见发布路径（`IMTopic.java` 无此二 topic），群组通知实际经 MN `type=Pull_Group=2`（`MessagesPublisher.java` L330-341） | 通知体（客户端只触发群组拉取） |
+| ROFL | 服务端 -> 客户端 | 被踢下线/离线通知 | 原因串（社区版为 `"1"`）；客户端置 `ConnState::Kicked` 并断开 |
+| GETTOKEN | 客户端 -> 服务端 | 获取 IM token | `GetTokenRequest` -> 明文 `strToken|secret|dbSecret`（响应体用内置默认 key 解密） |
+| UPUI | 客户端 -> 服务端 | 批量拉用户资料 | `PullUserRequest` -> `PullUserResult`（用于 uid 显示昵称） |
+| GC | 客户端 -> 服务端 | 建群 | `CreateGroupRequest` -> 明文 `targetId`（仍被 AES 包裹） |
+
+- 完整 topic 全集见 `IMTopic.java`（含群组/好友/聊天室/频道等）；M1 只实现上表子集。
+- 业务请求统一为 `PUBLISH(topic, AESEncrypt(proto, secret), QoS1)`；响应在 PUBACK 尾包。
+- 仅 `GETTOKEN` 用内置默认 key（`user_key` 传空串）；其它 topic 一律 session secret。
+
+### 13.2 鉴权流（login_pwd -> token -> CONNECT -> 尾包）
+
+1. `POST {app_server}/login_pwd`，请求体 `{mobile,password,clientId,platform}`
+   （platform Linux=7 / Windows=3）；响应 `RestResult{code,message,result:{userId,token,...}}`。
+2. `token` = `base64(AES(默认 key, "strToken|secret|dbSecret"))`，24h 有效；
+   客户端用 `crypto::token::decode_im_token` 解三段（`db_secret` 缺失为空串，段数 <2 为格式错误）。
+3. MQTT CONNECT：`clientId`=登录 clientId、`username`=userId、
+   `password`=`AESEncrypt(strToken, secret)` 原始密文字节（非 base64）；
+   protocol level=4、flags=0xC2、keepalive 可配（默认 120s）。
+4. CONNACK：`body[0]`=ack flags（bit0=session present）、`body[1]`=code、
+   `body[2..]`=`ConnectAckPayload`（protobuf，全 optional）尾包；客户端必须原样保留并解码。
+5. 业务请求：`PUBLISH(topic, AESEncrypt(proto, secret), QoS1)`；响应在 PUBACK 尾包
+   `[errorCode 1B][AES(data, secret)]`；非 0 errorCode -> `ImError::Server(u8)`。
+6. MS ack：`code + BE64 messageId + BE64 timestamp`（16B；>16B 尾部忽略，<16B 报 Protocol）。
+
+### 13.3 required 清单 / 尾包格式 / 默认 key 复核
+
+- required 数量（§4 已固化）：Conversation 3、MessageContent 1、Message 3、
+  PullMessageRequest 2、PullMessageResult 2、NotifyMessage 2、ConnectAckPayload 0。
+- 尾包格式（§5/§7/§8 已固化）：CONNACK `body[2..]`=ConnectAckPayload；
+  PUBACK `body[2..]`=`[errorCode 1B][AES(data, secret)]`；GETTOKEN 用默认 key。
+- 默认 key（§1 已固化）：内置 32B 常量，`user_key` 为空串时取前 keyLen 字节；
+  keyLen=16（AES-128）为社区版默认，keyLen=32（AES-256）需服务端 `encrypt.use_aes256=true`。
+- 结论：§4/§5/§7/§8/§12 已覆盖上述事实，T9 只做查漏补缺与 topic/鉴权流补齐，无新增协议事实。
+
+## 14. 契约回归入口（T9 记录偏差）
+
+- **唯一入口**：`cargo test`（在 `src-tauri/` 下执行）为 M1 契约回归唯一入口；
+  `tests/contract/*` 以独立 `[[test]]` 目标注册（`contract_config`/`contract_aes`/`contract_pb`/
+  `contract_mqtt_frame`/`contract_auth`/`contract_ipc` 等），由 cargo 并行调度，失败定位快。
+- **对计划的有记录偏差**：计划 §7.3-T9 原文写「tests/contract/mod.rs 汇总」；实际保留独立
+  `contract_*` 目标结构更优（并行、失败定位快），**不做目录重构**。此为编排者预批准的偏差。
+- 真机用例（`tests/live.rs`）全部 `#[ignore]`，默认不跑；CI 只跑纯函数与 mock broker 用例。
+- 黄金 fixtures 由 `scripts/gen-golden.mjs` 生成；`--check` 模式断言除 `generated_at`/
+  `node_version` 外与现有 fixtures 逐字节一致（幂等）。
+- **FIND-1（重连退避时钟注入）**：C2 评估放弃（改动面 >30 行，需注入时钟抽象），M2 拾起。

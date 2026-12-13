@@ -165,13 +165,23 @@ impl ImSession {
         }
     }
 
-    /// 设置连接状态。
-    pub fn set_conn(&self, conn: ConnState) {
+    /// 设置连接状态（带迁移白名单校验）。
+    ///
+    /// WF-CUSTOM: M1 状态机收口——非法迁移拒绝并保持原状态（返回 false），合法迁移表
+    /// 由实际调用点推导：push.rs 事件驱动（Connected/Disconnected/Reconnecting/Kicked）、
+    /// disconnect()（任意态 -> Disconnected）、connect 路径（Disconnected -> Connecting ->
+    /// Connected，失败 -> Disconnected/Reconnecting/Unauthenticated）。同态重设（幂等）
+    /// 一律接受，供 ROFL 后 Kicked 复置与重复 Connected 事件使用 [M1-C2]
+    pub fn set_conn(&self, conn: ConnState) -> bool {
         let mut guard = match self.state.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if !is_legal_transition(guard.conn, conn) {
+            return false;
+        }
         guard.conn = conn;
+        true
     }
 
     /// 当前 read_head（消息游标）。
@@ -212,5 +222,50 @@ impl ImSession {
 
     pub fn login_result(&self) -> &LoginResult {
         &self.login
+    }
+}
+
+/// WF-CUSTOM: 连接状态迁移白名单（由实际调用点推导，非凭空造表） [M1-C2]
+///
+/// 合法迁移来源：
+/// - connect 路径：Disconnected -> Connecting -> Connected；失败 -> Disconnected /
+///   Reconnecting / Unauthenticated（鉴权失败）；
+/// - 重连路径（mqtt/client.rs reconnect_loop）：Disconnected -> Reconnecting ->
+///   Connected（Connected -> Reconnecting 亦保留），重试时
+///   Reconnecting{attempt} -> Reconnecting{attempt+1}；
+/// - 断开路径（session.disconnect()，任意态）：Connected / Reconnecting / Kicked /
+///   Unauthenticated -> Disconnected；
+/// - ROFL（push.rs）：Connected -> Kicked；ROFL 路径内 disconnect() 后复置 Kicked，
+///   即 Disconnected -> Kicked；
+/// - 同态重设（幂等）：任意 state -> 同一 state（重复 Connected 事件、Kicked 复置）。
+///
+/// 未列入的迁移（如 Kicked -> Connected、Disconnected -> Connected 直跳）一律拒绝，
+/// 保持原状态不变——M1 语义：状态只能沿真实代码路径演进，不得被外部直接改写。
+fn is_legal_transition(from: ConnState, to: ConnState) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        // connect 路径
+        (ConnState::Disconnected, ConnState::Connecting)
+        | (ConnState::Disconnected, ConnState::Unauthenticated)
+        | (ConnState::Connecting, ConnState::Connected)
+        | (ConnState::Connecting, ConnState::Disconnected)
+        | (ConnState::Connecting, ConnState::Reconnecting { .. })
+        | (ConnState::Connecting, ConnState::Unauthenticated)
+        // 重连路径（attempt 递增）：断开事件后进入退避，重连成功回 Connected
+        | (ConnState::Disconnected, ConnState::Reconnecting { .. })
+        | (ConnState::Connected, ConnState::Reconnecting { .. })
+        | (ConnState::Reconnecting { .. }, ConnState::Connected)
+        | (ConnState::Reconnecting { .. }, ConnState::Reconnecting { .. })
+        // 断开路径（disconnect() 任意态）
+        | (ConnState::Connected, ConnState::Disconnected)
+        | (ConnState::Reconnecting { .. }, ConnState::Disconnected)
+        | (ConnState::Kicked, ConnState::Disconnected)
+        | (ConnState::Unauthenticated, ConnState::Disconnected)
+        // ROFL 路径
+        | (ConnState::Connected, ConnState::Kicked)
+        | (ConnState::Disconnected, ConnState::Kicked) => true,
+        _ => false,
     }
 }

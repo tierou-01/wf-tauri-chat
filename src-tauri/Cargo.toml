@@ -45,6 +45,11 @@ proptest = "1"
 tempfile = "3"
 tokio-test = "0.4"
 
+# WF-CUSTOM: M1 验收入口 wf-headless（只链 im 模块，不链 tauri/webkit） [M1-C2]
+[[bin]]
+name = "wf-headless"
+path = "src/bin/headless.rs"
+
 # WF-CUSTOM: tests/contract 下的契约用例显式注册为独立测试目标 [M1-A1]
 [[test]]
 name = "contract_config"
@@ -87,6 +92,16 @@ path = "tests/contract/b2_independent.rs"
 [[test]]
 name = "contract_c1_independent"
 path = "tests/contract/c1_independent.rs"
+
+# WF-CUSTOM: T8 IPC DTO/事件/命令契约用例 [M1-C2]
+[[test]]
+name = "contract_ipc"
+path = "tests/contract/ipc.rs"
+
+# WF-CUSTOM: Batch C2 tester 独立验证补充用例（7 方向） [2026-12]
+[[test]]
+name = "contract_c2_independent"
+path = "tests/contract/c2_independent.rs"
 
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]

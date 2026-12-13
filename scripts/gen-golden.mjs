@@ -46,6 +46,36 @@ const MQTT_CONSTRUCT_PORT = 1883;
 const toHex = (buf) => Buffer.from(buf).toString('hex');
 const utf8 = (s) => Buffer.from(s, 'utf8');
 
+// WF-CUSTOM: 幂等检查模式（--check）：除 generated_at/node_version 外与现有 fixtures
+// 逐字节一致；用于 CI/本地回归，避免预言机漂移被静默覆盖 [M1-C2]
+const CHECK_MODE = process.argv.includes('--check');
+
+function canonicalFixture(text) {
+  try {
+    const obj = JSON.parse(text);
+    delete obj.generated_at;
+    delete obj.node_version;
+    return JSON.stringify(obj);
+  } catch (_) {
+    return text;
+  }
+}
+
+function writeFixture(target, obj, label) {
+  const text = JSON.stringify(obj, null, 2) + '\n';
+  if (CHECK_MODE) {
+    const existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
+    if (canonicalFixture(existing) !== canonicalFixture(text)) {
+      console.error(`幂等检查失败（${label}）：除 generated_at/node_version 外存在差异`);
+      process.exit(1);
+    }
+    console.log(`幂等检查通过（${label}）`);
+    return;
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, text, 'utf8');
+}
+
 /**
  * AES-256 向量按 im-server AES.java 语义生成：keyLen=32 时 IV 取 key 前 16B。
  * 预言机 aes.mjs 把整段 32B key 当 IV，Node 会抛 ERR_CRYPTO_INVALID_IV，
@@ -220,8 +250,7 @@ assertNoSecrets(out, 'aes');
 assertNoSecrets(out.tokens, 'aes.tokens', TOKENS_SKIP_KEYS);
 
 const target = path.join(repoRoot, 'src-tauri', 'tests', 'fixtures', 'aes.json');
-fs.mkdirSync(path.dirname(target), { recursive: true });
-fs.writeFileSync(target, JSON.stringify(out, null, 2) + '\n', 'utf8');
+writeFixture(target, out, 'aes');
 
 console.log(
   `golden ok: ${out.vectors.length} vectors, ${Object.keys(out.tokens).length} tokens, ` +
@@ -346,7 +375,7 @@ pbOut.messages = [
 // WF-CUSTOM: pb 段写盘前统一密钥自检 [F6]
 assertNoSecrets(pbOut, 'pb');
 const pbTarget = path.join(repoRoot, 'src-tauri', 'tests', 'fixtures', 'pb.json');
-fs.writeFileSync(pbTarget, JSON.stringify(pbOut, null, 2) + '\n', 'utf8');
+writeFixture(pbTarget, pbOut, 'pb');
 
 // ---------- mqtt 黄金向量（T4） ----------
 // CONNECT 直接调用预言机 _encodeConnect；剩余长度按 MQTT 3.1.1 规范算法生成
@@ -430,7 +459,7 @@ for (const n of [0, 127, 128, 16383, 16384, 268435455]) {
 // WF-CUSTOM: mqtt 段写盘前统一密钥自检 [F6]
 assertNoSecrets(mqttOut, 'mqtt');
 const mqttTarget = path.join(repoRoot, 'src-tauri', 'tests', 'fixtures', 'mqtt.json');
-fs.writeFileSync(mqttTarget, JSON.stringify(mqttOut, null, 2) + '\n', 'utf8');
+writeFixture(mqttTarget, mqttOut, 'mqtt');
 
 console.log(
   `golden pb ok: ${pbOut.varints.length} varints, ${pbOut.messages.length} messages, out=${path.relative(repoRoot, pbTarget)}`
