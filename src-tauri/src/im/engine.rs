@@ -9,6 +9,8 @@ use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
 use crate::im::clock::Clock;
+// WF-CUSTOM: M3-T20 单聊对端归一（gap 键 == 入库键） [M3-T20]
+use crate::im::convkey::person_peer;
 use crate::im::error::ImError;
 use crate::im::profile::ProfileCoordinator;
 use crate::im::push::PushEvent;
@@ -204,9 +206,16 @@ impl ImEngine {
         let mut seen: HashSet<ConvKey> = HashSet::new();
         let mut events = Vec::new();
         for message in messages {
-            let key = ConvKey::new(
+            // WF-CUSTOM: M3-T20 gap 检测键与入库键一致——单聊 target==self 时取 from_user 归一 [M3-T20]
+            let target = person_peer(
                 message.conversation.r#type,
                 &message.conversation.target,
+                &message.from_user,
+                &self.config.self_user,
+            );
+            let key = ConvKey::new(
+                message.conversation.r#type,
+                target,
                 message.conversation.line,
             );
             let first_in_batch = seen.insert(key.clone());
@@ -458,7 +467,14 @@ impl ImEngine {
             seq: None,
             message_id: Some(message.message_id),
             conv_type: message.conversation.r#type,
-            target: message.conversation.target.clone(),
+            // WF-CUSTOM: M3-T20 单聊对端归一——服务端投递/拉取不改写 target，接收侧 target 恒为本人 [M3-T20]
+            target: person_peer(
+                message.conversation.r#type,
+                &message.conversation.target,
+                &message.from_user,
+                &self.config.self_user,
+            )
+            .to_string(),
             line: message.conversation.line,
             from_user: message.from_user.clone(),
             to_user: message.to_user.clone(),

@@ -186,6 +186,16 @@ path = "tests/store_bench.rs"
 name = "contract_f_independent"
 path = "tests/contract/f_independent.rs"
 
+# WF-CUSTOM: M3-T20 单聊对端归一纯函数矩阵 [M3-T20]
+[[test]]
+name = "contract_convkey"
+path = "tests/contract/convkey.rs"
+
+# WF-CUSTOM: M3-T20 单聊对端一次性历史修正契约用例 [M3-T20]
+[[test]]
+name = "contract_normalize"
+path = "tests/contract/normalize.rs"
+
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]
 name = "live"

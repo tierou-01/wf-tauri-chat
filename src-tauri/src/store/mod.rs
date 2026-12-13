@@ -4,5 +4,7 @@ pub mod cred;
 pub mod db;
 pub mod error;
 pub mod message;
+// WF-CUSTOM: M3-T20 单聊会话对端一次性历史修正 [M3-T20]
+pub mod normalize;
 pub mod outbox;
 pub mod profile;
