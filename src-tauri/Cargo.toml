@@ -17,9 +17,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+# WF-CUSTOM: M2-T10 tauri 改 optional + feature 门控（default 不启用，headless/契约测试不链 tauri 全树） [M2-T10]
+[features]
+default = []
+gui = ["dep:tauri", "dep:tauri-plugin-opener"]
+
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # WF-CUSTOM: M1 协议底座依赖（计划 §5），不引入 rumqttc/prost [M1-A1]
@@ -37,6 +42,8 @@ hex = "0.4"
 dirs = "6"
 bytes = "1"
 futures = "0.3"
+# WF-CUSTOM: M2-T10 SQLite 仓储依赖（不开 macros：不用 query!/offline/.sqlx 离线缓存） [M2-T10]
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate"] }
 
 [dev-dependencies]
 # WF-CUSTOM: T6 login_pwd 契约用例需要断言请求体字段与响应解析（无网络） [M1-B2]
@@ -102,6 +109,26 @@ path = "tests/contract/ipc.rs"
 [[test]]
 name = "contract_c2_independent"
 path = "tests/contract/c2_independent.rs"
+
+# WF-CUSTOM: M2-T11 DB 骨架/迁移/read_head 落库契约用例 [M2-T11]
+[[test]]
+name = "contract_store_db"
+path = "tests/contract/store_db.rs"
+
+# WF-CUSTOM: M2-T12 消息仓储幂等/分页/保留期契约用例 [M2-T12]
+[[test]]
+name = "contract_store_message"
+path = "tests/contract/store_message.rs"
+
+# WF-CUSTOM: M2-T12 engine 入库编排契约用例 [M2-T12]
+[[test]]
+name = "contract_engine_ingest"
+path = "tests/contract/engine_ingest.rs"
+
+# WF-CUSTOM: Batch D tester 独立验证补充用例（8 方向：并发幂等/迁移纪律/read_head/engine/分页/清理/feature 矩阵/权限） [2026-12]
+[[test]]
+name = "contract_d_independent"
+path = "tests/contract/d_independent.rs"
 
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]

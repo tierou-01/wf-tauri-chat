@@ -142,6 +142,8 @@ impl ImSession {
             },
         };
         self.advance_read_head(result.current);
+        // WF-CUSTOM: M2-T11 read_head 落库（未接线存储时 no-op；失败不阻断拉取） [M2-T11]
+        let _ = self.persist_read_head().await;
         Ok(result)
     }
 }

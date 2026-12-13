@@ -1,6 +1,8 @@
 // WF-CUSTOM: im 模块入口（鉴权编排、topic 请求-响应配对、推送分发、拉取、发送） [M1-C1]
 // Batch C1 交付 T7：push/pull/send + SessionState/ConnState（M1 内存态）。
 pub mod auth;
+pub mod clock;
+pub mod engine;
 pub mod error;
 pub mod pull;
 pub mod push;

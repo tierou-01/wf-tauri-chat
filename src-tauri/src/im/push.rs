@@ -165,6 +165,9 @@ impl PushDispatcher {
     }
 
     /// 上报消息（message_id=0 不去重；正常 id 经 SeenLru 去重）。
+    ///
+    /// WF-CUSTOM: M2-T12 起 SeenLru 降级为事件快速路径，入库幂等权威在 DB UNIQUE；
+    /// 本层语义不变（仍按 message_id 过滤重复事件），engine 负责最终入库判定 [M2-T12]
     fn emit_message(&self, message: Message) {
         if message.message_id != 0 && !self.session.seen_insert(message.message_id) {
             return;

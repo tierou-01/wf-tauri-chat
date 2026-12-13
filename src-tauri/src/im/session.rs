@@ -4,6 +4,7 @@
 //   - PUBACK 尾包 = [errorCode 1B][AES(data, secret)]，仅 GETTOKEN 用内置默认 key；
 //   - CONNACK 尾包 = ConnectAckPayload（protobuf，全 optional）。
 // Batch C（pull_messages/send_text/push）在 pull.rs/send.rs/push.rs 以 impl 扩展。
+use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
 use bytes::Bytes;
@@ -20,6 +21,8 @@ use crate::mqtt::client::{ClientEvent, ConnectOpts, MqttClient};
 use crate::mqtt::packet::ConnAck;
 use crate::pb::msgs::ConnectAckPayload;
 use crate::store::cred::Cred;
+use crate::store::db::Db;
+use crate::store::error::StoreError;
 
 /// GETTOKEN topic：响应体用内置默认 key 解密（user_key 传空串）
 pub const GETTOKEN_TOPIC: &str = "GETTOKEN";
@@ -36,6 +39,8 @@ pub struct ImSession {
     login: LoginResult,
     state: StdMutex<SessionState>,
     seen: StdMutex<SeenLru>,
+    /// WF-CUSTOM: M2-T11 可选存储句柄（read_head 落库；未接线时保持 M1 纯内存语义） [M2-T11]
+    store: StdMutex<Option<Arc<Db>>>,
 }
 
 impl ImSession {
@@ -73,6 +78,7 @@ impl ImSession {
             login,
             state: StdMutex::new(state),
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
+            store: StdMutex::new(None),
         })
     }
 
@@ -99,6 +105,7 @@ impl ImSession {
             login,
             state: StdMutex::new(state),
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
+            store: StdMutex::new(None),
         }
     }
 
@@ -192,14 +199,79 @@ impl ImSession {
         }
     }
 
-    /// WF-CUSTOM: read_head 推进保护——只有 current > read_head 才前进，防回退 [M1-C1]
-    pub fn advance_read_head(&self, current: u64) {
-        let mut guard = match self.state.lock() {
+    /// WF-CUSTOM: M2-T11 接线存储：从 meta.read_head 恢复游标（只前进不回退），并保存句柄 [M2-T11]
+    pub async fn attach_store(&self, db: Arc<Db>) -> Result<(), StoreError> {
+        let stored = db.read_head().await?;
+        {
+            let mut guard = match self.state.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if stored > guard.read_head {
+                guard.read_head = stored;
+            }
+        }
+        let mut guard = match self.store.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if current > guard.read_head {
-            guard.read_head = current;
+        *guard = Some(db);
+        Ok(())
+    }
+
+    /// WF-CUSTOM: M2-T11 把当前 read_head 写回 meta（pull 推进后调用；未接线时 no-op） [M2-T11]
+    pub async fn persist_read_head(&self) -> Result<(), StoreError> {
+        let db = {
+            let guard = match self.store.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.clone()
+        };
+        if let Some(db) = db {
+            // WF-CUSTOM: 落库只前进——读旧值取 max 再写，防后台 best-effort 写与显式 persist
+            // 双写序导致库值回退 [M2-T11]
+            let stored = db.read_head().await?;
+            let head = self.read_head().max(stored);
+            db.set_read_head(head).await?;
+        }
+        Ok(())
+    }
+
+    /// WF-CUSTOM: read_head 推进保护——只有 current > read_head 才前进，防回退 [M1-C1]
+    /// M2-T11：推进后 best-effort 落库（pull 路径另有显式 persist_read_head 保证确定性）。
+    pub fn advance_read_head(&self, current: u64) {
+        let (advanced, head) = {
+            let mut guard = match self.state.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let advanced = current > guard.read_head;
+            if advanced {
+                guard.read_head = current;
+            }
+            (advanced, guard.read_head)
+        };
+        if !advanced {
+            return;
+        }
+        let db = {
+            let guard = match self.store.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard.clone()
+        };
+        if let Some(db) = db {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    // WF-CUSTOM: 后台写同样只前进（读旧值取 max），与显式 persist 双写序收敛 [M2-T11]
+                    if let Ok(stored) = db.read_head().await {
+                        let head = head.max(stored);
+                        let _ = db.set_read_head(head).await;
+                    }
+                });
+            }
         }
     }
 

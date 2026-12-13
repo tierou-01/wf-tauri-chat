@@ -264,3 +264,44 @@
 - 黄金 fixtures 由 `scripts/gen-golden.mjs` 生成；`--check` 模式断言除 `generated_at`/
   `node_version` 外与现有 fixtures 逐字节一致（幂等）。
 - **FIND-1（重连退避时钟注入）**：C2 评估放弃（改动面 >30 行，需注入时钟抽象），M2 拾起。
+
+## 15. M2 存储事实与 R4 注记（Batch D 固化）
+
+### 15.1 R4 content_type 口径（结案）
+
+- 编排者预言机取证（`wf-cli-chat/lib/wfc.mjs` `sendText` L191-196）：发送体为
+  `type:0 + searchableContent + pushContent<=60 + persistFlag:3`；M1 `build_text_message`
+  与 oracle 一致，**type 保持 0，不改**。
+- 服务端 `ProtoConstants.ContentType.Text=1` 是服务端常量口径，客户端发送仍对齐 oracle/官方
+  生态（正文契约位置 `searchable_content`）。若后续确认需改 1，属客户端常量单点改动，
+  需回归黄金用例并与 Android 端人工互发（M3 验收项），本批不改。
+
+### 15.2 SQLite 是唯一历史源（D3）
+
+- 服务端历史实测不可用（`message.roaming=0`、`message.remote_history_message=0`），
+  M2 起本地 SQLite（`~/.local/share/wf-tauri-chat/wf.db`，`WF_DATA_DIR` 可覆盖）是唯一历史源；
+  删库即回到「无历史」状态，协议功能不受影响。
+- 迁移 forward-only：`src-tauri/migrations/0001_init.sql`、`0002_indexes.sql` 编译期嵌入，
+  自管 `_wf_migrations` 表 + FNV-1a checksum；已发布脚本不得修改（R8）。
+- 迁移前自动备份 `wf.db.bak.<version>`；WAL + `busy_timeout(5s)`；启动 `PRAGMA integrity_check`
+  失败返回 `StoreError::Corrupt`（M3 落地只读提示 UI）。
+- 目录 0700 / 文件 0600；DB 不落任何凭据（凭据仍走 CredStore/keyring，M3 接线）。
+
+### 15.3 消息幂等与直投口径
+
+- `messages.seq INTEGER PRIMARY KEY AUTOINCREMENT` 为本地分页游标（IPC string）；
+  `message_id INTEGER UNIQUE` 可空（本地未 ack 占位为 NULL，SQLite 多 NULL 合法）。
+- 幂等权威 = DB UNIQUE + `ON CONFLICT(message_id) DO NOTHING`；`SeenLru` 降级为事件快速路径。
+- MS 直投 `message_id=0`：不入库，只发事件（避免 0 值互相挤占 UNIQUE）。
+- `content_type` 原样存库，不在库内解释（E12）；`raw_content` 预留非文本原文（V1 不渲染）。
+
+### 15.4 依赖与 feature 门控（T10）
+
+- `sqlx 0.9.1`：`default-features=false` + `runtime-tokio`/`sqlite`/`migrate`；**不开 macros**
+  （不用 `query!`/offline/.sqlx 离线缓存），仓储一律运行时 `sqlx::query` + 手写行映射。
+- `libsqlite3-sys` 随 `sqlite` 特性 bundled（gcc 14.3.1 编译，跨发行版可复现）。
+- `tauri`/`tauri-plugin-opener` 改 optional + `[features] gui`；**default 不启用**（任务书口径，
+  与草案 §5 `default=["gui"]` 有偏差，以任务书为准）；桌面入口 `src/main.rs` 仅在
+  `--features gui` 时编译，headless/契约测试构建不链 tauri 全树。
+- 依赖源：本机 `~/.cargo/config.toml` 原不存在（E13），T10 补一份 gitignore 的机器环境配置
+  （sparse `https://rsproxy.cn/index/`，实测 200）；镜像配置不进仓库、不写口令。
