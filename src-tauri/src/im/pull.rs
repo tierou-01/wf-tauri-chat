@@ -122,6 +122,19 @@ impl ImSession {
         &self,
         pull_type: PullType,
     ) -> Result<PullMessageResult, ImError> {
+        let result = self.pull_messages_raw(pull_type).await?;
+        self.advance_read_head(result.current);
+        // WF-CUSTOM: M2-T11 read_head 落库（未接线存储时 no-op；失败不阻断拉取） [M2-T11]
+        let _ = self.persist_read_head().await;
+        Ok(result)
+    }
+
+    /// WF-CUSTOM: 只拉取不推进 read_head（T18 headless ingest 生产接线用；D-07：入库失败轮次
+    /// 不推进游标，由调用方在 ingest 成功后显式 advance/persist） [M2-T18]
+    pub async fn pull_messages_raw(
+        &self,
+        pull_type: PullType,
+    ) -> Result<PullMessageResult, ImError> {
         let read_head = self.read_head();
         let request = PullMessageRequest {
             id: read_head,
@@ -130,20 +143,16 @@ impl ImSession {
         };
         let buf = request.encode();
         let resp = self.request(PULL_TOPIC, &buf).await?;
-        let result = match resp {
+        match resp {
             Some(data) => PullMessageResult::decode(&data).map_err(|e| {
                 ImError::Protocol(format!("PullMessageResult 解码失败: {e}"))
-            })?,
+            }),
             // 服务端 code=0 且无响应体：视为无增量，游标保持
-            None => PullMessageResult {
+            None => Ok(PullMessageResult {
                 messages: Vec::new(),
                 current: read_head,
                 head: read_head,
-            },
-        };
-        self.advance_read_head(result.current);
-        // WF-CUSTOM: M2-T11 read_head 落库（未接线存储时 no-op；失败不阻断拉取） [M2-T11]
-        let _ = self.persist_read_head().await;
-        Ok(result)
+            }),
+        }
     }
 }

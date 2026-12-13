@@ -115,6 +115,35 @@ pub enum ClientEvent {
     PingResp,
 }
 
+/// QoS1 发布票据：写帧已完成，PUBACK 等待段不持会话锁（S3 锁收窄）。
+pub struct PublishTicket {
+    inner: Arc<ClientInner>,
+    packet_id: Option<u16>,
+    rx: Option<oneshot::Receiver<Bytes>>,
+    timeout: Duration,
+}
+
+impl PublishTicket {
+    /// 等待 PUBACK 尾包（QoS0 返回空 Bytes）；超时清理 Pending 表项。
+    pub async fn wait(self) -> Result<Bytes, ImError> {
+        let Some(rx) = self.rx else {
+            return Ok(Bytes::new());
+        };
+        match tokio::time::timeout(self.timeout, rx).await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(_)) => Err(ImError::Transport("连接已关闭".to_string())),
+            Err(_) => {
+                if let Some(id) = self.packet_id {
+                    if let Ok(mut map) = self.inner.pending.lock() {
+                        map.remove(&id);
+                    }
+                }
+                Err(ImError::Timeout)
+            }
+        }
+    }
+}
+
 /// 共享会话状态（读循环/keepalive/重连任务共用）
 struct ClientInner {
     opts: StdRwLock<Option<ConnectOpts>>,
@@ -553,6 +582,17 @@ impl MqttClient {
     /// QoS1 发布：维护 Pending 表（packetId -> oneshot），PUBACK 尾包回填响应体；
     /// 超时返回 Err 并清理 Pending 表项。QoS0 直接写出并返回空 Bytes。
     pub async fn publish(&self, topic: &str, payload: &[u8], qos: u8) -> Result<Bytes, ImError> {
+        self.publish_begin(topic, payload, qos).await?.wait().await
+    }
+
+    /// WF-CUSTOM: S3 锁收窄——发布拆两段：本方法只写帧（调用方持会话锁），返回票据；
+    /// PUBACK 等待在 PublishTicket::wait（不持会话锁），并发请求不串行 [M2-T17]
+    pub async fn publish_begin(
+        &self,
+        topic: &str,
+        payload: &[u8],
+        qos: u8,
+    ) -> Result<PublishTicket, ImError> {
         if !self.inner.connected.load(Ordering::SeqCst) {
             return Err(ImError::Transport("MQTT 未连接".to_string()));
         }
@@ -590,6 +630,11 @@ impl MqttClient {
             dup: false,
             retain: false,
         });
+        let publish_timeout = self
+            .inner
+            .opts_snapshot()
+            .map(|opts| opts.publish_timeout)
+            .unwrap_or(Duration::from_secs(DEFAULT_PUBLISH_TIMEOUT_SECS));
         if let Some(id) = packet_id {
             // WF-CUSTOM: 去掉 expect，改为显式错误分支（不可达但保持无 panic）[C1-G1]
             let rx = match rx {
@@ -614,28 +659,24 @@ impl MqttClient {
                 }
                 return Err(err);
             }
-            let publish_timeout = self
-                .inner
-                .opts_snapshot()
-                .map(|opts| opts.publish_timeout)
-                .unwrap_or(Duration::from_secs(DEFAULT_PUBLISH_TIMEOUT_SECS));
-            match tokio::time::timeout(publish_timeout, rx).await {
-                Ok(Ok(bytes)) => Ok(bytes),
-                Ok(Err(_)) => Err(ImError::Transport("连接已关闭".to_string())),
-                Err(_) => {
-                    if let Ok(mut map) = self.inner.pending.lock() {
-                        map.remove(&id);
-                    }
-                    Err(ImError::Timeout)
-                }
-            }
+            Ok(PublishTicket {
+                inner: Arc::clone(&self.inner),
+                packet_id: Some(id),
+                rx: Some(rx),
+                timeout: publish_timeout,
+            })
         } else {
             let mut guard = self.inner.writer.lock().await;
             match guard.as_mut() {
                 Some(writer) => writer.write_packet(&packet).await.map_err(map_mqtt)?,
                 None => return Err(ImError::Transport("MQTT 未连接".to_string())),
             }
-            Ok(Bytes::new())
+            Ok(PublishTicket {
+                inner: Arc::clone(&self.inner),
+                packet_id: None,
+                rx: None,
+                timeout: publish_timeout,
+            })
         }
     }
 

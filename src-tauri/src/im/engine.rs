@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use sqlx::Row;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 
@@ -13,7 +14,7 @@ use crate::im::profile::ProfileCoordinator;
 use crate::im::push::PushEvent;
 use crate::im::session::ImSession;
 use crate::im::state::ConnState;
-use crate::pb::msgs::Message;
+use crate::pb::msgs::{Message, PullMessageResult};
 use crate::store::conversation::{ConvKey, ConversationRow, ConversationStore};
 use crate::store::db::{Db, META_GAP_EVENTS, META_GAP_LAST};
 use crate::store::error::StoreError;
@@ -219,6 +220,26 @@ impl ImEngine {
         events
     }
 
+    /// WF-CUSTOM: T18 headless ingest 生产接线——批次入库成功后才推进 read_head；
+    /// D-07：入库失败轮次不推进 read_head（失败返回 Err，游标保持，重拉幂等） [M2-T18]
+    pub async fn ingest_pulled(
+        &self,
+        result: PullMessageResult,
+    ) -> Result<usize, StoreError> {
+        let events = self.ingest_batch(&result.messages).await;
+        let mut stored = 0usize;
+        for event in events {
+            match event {
+                EngineEvent::StoreFailed(err) => return Err(err),
+                EngineEvent::MessageStored { seq: Some(_), .. } => stored += 1,
+                _ => {}
+            }
+        }
+        self.session.advance_read_head(result.current);
+        self.session.persist_read_head().await?;
+        Ok(stored)
+    }
+
     /// 入库单条：message_id=0 只发事件；正常 id 走 DB UNIQUE 幂等；新插入后更新会话/未读。
     async fn ingest_one(&self, message: Message, gap_before: bool) -> Vec<EngineEvent> {
         if message.message_id == 0 {
@@ -248,11 +269,81 @@ impl ImEngine {
                 }
                 events
             }
-            Ok(None) => vec![EngineEvent::Duplicate {
-                message_id: message.message_id,
-            }],
+            Ok(None) => {
+                // WF-CUSTOM: F-1 Duplicate 分支会话补偿重放——「插入成功但 apply_message 失败」的消息
+                // 在重拉轮次命中 message_id UNIQUE 走 Duplicate，此处按会话 last_seq 判定尚未计入后
+                // 重放 apply_message，补齐摘要/未读；已计入则跳过（避免未读重复累加） [M2-F1]
+                let mut events = vec![EngineEvent::Duplicate {
+                    message_id: message.message_id,
+                }];
+                match self.replay_conversation(&message).await {
+                    Ok(Some(row)) => events.push(EngineEvent::ConversationUpdated(row)),
+                    Ok(None) => {}
+                    Err(err) => events.push(EngineEvent::StoreFailed(err)),
+                }
+                events
+            }
             Err(err) => vec![EngineEvent::StoreFailed(err)],
         }
+    }
+
+    /// WF-CUSTOM: F-1 会话补偿重放：按 message_id 取已入库行，会话缺失或 last_seq < seq 时重放
+    /// apply_message（幂等补齐摘要/未读）；会话已计入该 seq 则返回 None 跳过。
+    /// 边界：仅覆盖「插入成功但会话更新失败」的最新消息；更早的乱序消息若已被更新消息越过
+    /// last_seq，本判定会跳过补偿（欠账登记，后续批次处理） [M2-F1]
+    async fn replay_conversation(
+        &self,
+        message: &Message,
+    ) -> Result<Option<ConversationRow>, StoreError> {
+        let row = sqlx::query(
+            "SELECT seq, conv_type, target, line, from_user, to_user, content_type, searchable, \
+             push_content, persist_flag, server_ts, local_ts, status, error_code, is_from_self \
+             FROM messages WHERE message_id = ?",
+        )
+        .bind(message.message_id as i64)
+        .fetch_optional(self.db.pool())
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let seq: i64 = row.try_get("seq")?;
+        let conv_type: i32 = row.try_get("conv_type")?;
+        let target: String = row.try_get("target")?;
+        let line: i32 = row.try_get("line")?;
+        let key = ConvKey::new(conv_type, &target, line);
+        if let Some(existing) = ConversationStore::get(&self.db, key.clone()).await? {
+            if existing.last_seq >= seq {
+                return Ok(None);
+            }
+        }
+        let stored = StoredMessage {
+            seq: Some(seq),
+            message_id: Some(message.message_id),
+            conv_type,
+            target,
+            line,
+            from_user: row.try_get("from_user")?,
+            to_user: row.try_get("to_user")?,
+            content_type: row.try_get("content_type")?,
+            searchable: row.try_get("searchable")?,
+            push_content: row.try_get("push_content")?,
+            raw_content: None,
+            persist_flag: row.try_get("persist_flag")?,
+            server_ts: row.try_get("server_ts")?,
+            local_ts: row.try_get("local_ts")?,
+            status: MsgStatus::from_i32(row.try_get("status")?),
+            error_code: row.try_get("error_code")?,
+            is_from_self: row.try_get::<i64, _>("is_from_self")? != 0,
+            gap_before: false,
+        };
+        ConversationStore::apply_message(
+            &self.db,
+            &stored,
+            &self.config.self_user,
+            self.config.clock.now_ms(),
+        )
+        .await
+        .map(Some)
     }
 
     /// T14 gap 检测：本会话首条消息的 message_id 与本地 last_message_id 不连续 -> 置位并记 meta。

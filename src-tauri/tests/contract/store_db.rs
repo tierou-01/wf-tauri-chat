@@ -14,7 +14,7 @@ use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_READ_HEAD};
 #[tokio::test]
 async fn open_in_memory_smoke() {
     let db = Db::open_in_memory().await.expect("open_in_memory");
-    assert_eq!(db.schema_version().await.expect("schema_version"), 3);
+    assert_eq!(db.schema_version().await.expect("schema_version"), 4);
     assert!(db.integrity_check().await.expect("integrity_check"));
     db.meta_set("smoke", "ok").await.expect("meta_set");
     assert_eq!(
@@ -42,7 +42,7 @@ async fn open_file_permissions_and_wal() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("nested").join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open");
-    assert_eq!(db.schema_version().await.expect("schema_version"), 3);
+    assert_eq!(db.schema_version().await.expect("schema_version"), 4);
     assert!(db.integrity_check().await.expect("integrity_check"));
     let journal: String = sqlx::query_scalar("PRAGMA journal_mode")
         .fetch_one(db.pool())
@@ -80,21 +80,21 @@ async fn migrate_idempotent() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("first open");
-    assert_eq!(db.schema_version().await.expect("schema_version"), 3);
+    assert_eq!(db.schema_version().await.expect("schema_version"), 4);
     let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _wf_migrations")
         .fetch_one(db.pool())
         .await
         .expect("migration count");
-    assert_eq!(applied, 3);
-    println!("migrate first open: schema_version=3 applied={applied}");
+    assert_eq!(applied, 4);
+    println!("migrate first open: schema_version=4 applied={applied}");
     drop(db);
     let db = Db::open(&path).await.expect("second open");
-    assert_eq!(db.schema_version().await.expect("schema_version"), 3);
+    assert_eq!(db.schema_version().await.expect("schema_version"), 4);
     let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _wf_migrations")
         .fetch_one(db.pool())
         .await
         .expect("migration count");
-    assert_eq!(applied, 3);
+    assert_eq!(applied, 4);
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
     )
@@ -106,6 +106,7 @@ async fn migrate_idempotent() {
     assert!(tables.iter().any(|name| name == "meta"));
     assert!(tables.iter().any(|name| name == "users"));
     assert!(tables.iter().any(|name| name == "groups"));
+    assert!(tables.iter().any(|name| name == "outbox"));
 }
 
 /// 迁移前备份：已有库版本 1 < 最新 2 时生成 wf.db.bak.1。
@@ -128,7 +129,7 @@ async fn backup_before_migrate() {
         .expect("set user_version");
     pool.close().await;
     let db = Db::open(&path).await.expect("open");
-    assert_eq!(db.schema_version().await.expect("schema_version"), 3);
+    assert_eq!(db.schema_version().await.expect("schema_version"), 4);
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.1"));
     assert!(backup.exists(), "迁移前应生成 wf.db.bak.1");
     println!(
@@ -211,14 +212,14 @@ async fn v2_db_upgrades_to_v3_with_backup() {
         .execute(db.pool())
         .await
         .expect("insert pre-upgrade message");
-    for table in ["users", "groups"] {
+    for table in ["users", "groups", "outbox"] {
         let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
-        sqlx::raw_sql(sql).execute(db.pool()).await.expect("drop profile table");
+        sqlx::raw_sql(sql).execute(db.pool()).await.expect("drop profile/outbox table");
     }
-    sqlx::query("DELETE FROM _wf_migrations WHERE version = 3")
+    sqlx::query("DELETE FROM _wf_migrations WHERE version IN (3, 4)")
         .execute(db.pool())
         .await
-        .expect("delete v3 record");
+        .expect("delete v3/v4 records");
     sqlx::raw_sql(sqlx::AssertSqlSafe("PRAGMA user_version = 2".to_string()))
         .execute(db.pool())
         .await
@@ -226,7 +227,7 @@ async fn v2_db_upgrades_to_v3_with_backup() {
     db.pool().close().await;
 
     let db = Db::open(&path).await.expect("v2 -> v3 open");
-    assert_eq!(db.schema_version().await.expect("version"), 3, "v2 库应升级到 v3");
+    assert_eq!(db.schema_version().await.expect("version"), 4, "v2 库应升级到 v4");
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.2"));
     assert!(backup.exists(), "v2→v3 升级前应生成 wf.db.bak.2");
     #[cfg(unix)]
@@ -262,11 +263,11 @@ async fn v2_db_upgrades_to_v3_with_backup() {
     // 重复 migrate 幂等：再开一次不重复建表、版本稳定、迁移记录 3 条
     drop(db);
     let db = Db::open(&path).await.expect("reopen");
-    assert_eq!(db.schema_version().await.expect("version"), 3);
+    assert_eq!(db.schema_version().await.expect("version"), 4);
     let applied: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _wf_migrations")
         .fetch_one(db.pool())
         .await
         .expect("migration count");
-    assert_eq!(applied, 3, "迁移记录应恰 3 条");
+    assert_eq!(applied, 4, "迁移记录应恰 4 条");
     assert!(db.integrity_check().await.expect("integrity_check"));
 }

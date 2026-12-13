@@ -263,7 +263,11 @@
 - 真机用例（`tests/live.rs`）全部 `#[ignore]`，默认不跑；CI 只跑纯函数与 mock broker 用例。
 - 黄金 fixtures 由 `scripts/gen-golden.mjs` 生成；`--check` 模式断言除 `generated_at`/
   `node_version` 外与现有 fixtures 逐字节一致（幂等）。
-- **FIND-1（重连退避时钟注入）**：C2 评估放弃（改动面 >30 行，需注入时钟抽象），M2 拾起。
+- **FIND-1（时钟注入）**：C2 评估放弃（改动面 >30 行，需注入时钟抽象），M2-T17 已结清：
+  `im::clock::{Clock,SystemClock,FixedClock}` 注入 `ImSession`（AES hour 加解密）、
+  `login_pwd_at`（token 24h 校验）、engine `local_ts`/资料 TTL（`EngineConfig.clock`）；
+  重连退避由 tokio 虚拟时钟驱动（`start_paused` 可测），`reconnect_delay_at` 提供确定性抖动入口。
+  生产默认 `SystemClock`，单测/基准一律 `FixedClock`，不读系统时钟。
 
 ## 15. M2 存储事实与 R4 注记（Batch D 固化）
 
@@ -365,3 +369,52 @@
 
 - `store::error::From<sqlx::Error>` 对 sqlite 主码 11(SQLITE_CORRUPT)/26(SQLITE_NOTADB)
   全路径归一 `StoreError::Corrupt`；`store::db::normalize_sql_error` 收敛为薄封装。
+
+## 17. M2 Batch F 事实（T16–T18 固化）
+
+### 17.1 发送队列与消息状态（T16）
+
+- `messages.status`：0 Sending / 1 Sent / 2 Failed；`outbox.retry_count` 由 `0004_outbox.sql`
+  追加（forward-only，已发布脚本未改）。
+- `OutboxStore::prepare` 落占位：`message_id IS NULL` + `status=0`（SQLite 多 NULL 合法，
+  多个本地占位可共存）；`attach_ack` 回填 `message_id/server_ts` 且 `status=1`；
+  `mark_failed` 记 `error_code` 且 `status=2`；`pending()` 只返回 status∈{0,2}。
+- R3 幂等：ack 回填与 MP 回灌同 id 时，权威仍是 `messages.message_id UNIQUE +
+  ON CONFLICT(message_id) DO NOTHING`；占位行在 ack 回填时删除合并，不产生第二行。
+- `resend_message` 取原 outbox 项（仅 status 0/2）重发并 `retry_count+1`；**禁止自动重试策略**
+  （M3 由 UI 显式触发）；`send_text_with_store` 为 M2 新增包装，M1 冻结签名
+  `send_text(..)->Sent` 不变。
+
+### 17.2 并发改造（T17）
+
+- **L2 双单飞通道**：`im/push.rs` 的单一 `pending_type: AtomicU8` 拆为 Normal/Group 两个
+  独立单飞槽（各自 `pull_again`/`notify`/`pending_type`）；MN type=0/1 落 Normal 槽，
+  MN type=2 与 MGS/GMN 落 Group 槽。并发 MN(type=0)+MN(type=2) 两类各 ≤2 次 MP，互不覆盖。
+- **S3 锁收窄**：`ImSession::request()` 改为「持锁写帧（`publish_begin`）→ 释放锁 →
+  等 PUBACK（`PublishTicket::wait`）」；并发 3 请求（MP+UPUI+GPGI）不串行、无死锁、
+  pending 不泄漏。
+- R5：M1 行为零回归（全量用例 + live 6/6）；T17 改动独立可 revert。
+
+### 17.3 headless 与基准（T18）
+
+- `wf-headless` 新增 `conversations|history|unread|profile|ingest <n>`；退出码
+  0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 存储 / 6 用法错误（5 由用法改为存储，用法移至 6）。
+- **L1 生产接线**：`headless ingest <n>` = MP 拉取（`pull_messages_raw` 不推进游标）→
+  `ImEngine::ingest_pulled`（`ingest_batch` + 成功后才 `advance_read_head`/落库）。
+  **D-07**：入库失败轮次不推进 `read_head`（返回 Err，游标保持，重拉幂等）。
+- 基准 B1–B4（`tests/store_bench.rs`，release 跑；debug 自动 ignore）：B1 单会话 500 条
+  `list_messages(50)×100` P95<15ms；B2 10 会话×500 条单事务入库 <300ms；B3
+  `list_conversations(200)×100` P95<10ms；B4 500 条逐条入库含 20% 重复 <1.5s 且无 UNIQUE
+  冲突错误。R9：首次以记录读数为准，未达标报读数与差距。
+- CI：新增 `store_bench --release` job 与 migrations 不变性检查（历史脚本 diff 为空，R8）。
+
+### 17.4 UG/UP 事实与裁剪结论
+
+- `IMTopic.java`：`UG`=GetUserSettingTopic（拉用户设置）、`UP`=PutUserSettingTopic
+  （写用户设置）、`UN`=NotifyUserSettingTopic（设置变更通知）；报文为
+  `GetUserSettingRequest`/`ModifyUserSettingRequest`，属用户设置同步，不是资料/群资料。
+- 裁剪结论（E11）：M2 不做 UG/UP/UN 设置同步（置顶/免打扰仅本地位，`top`/`mute` 列）；
+  服务端设置同步留 V1.1/M3 评估，不进入 M2 验收清单。
+- content_type 口径（E12/R4 结案）：客户端发送 `type:0` 与 oracle `sendText` 一致，
+  **不改**；服务端 `ProtoConstants.ContentType.Text=1` 是服务端常量口径，正文契约位置仍是
+  `searchable_content`。

@@ -160,6 +160,32 @@ path = "tests/contract/profile_flow.rs"
 name = "contract_e_independent"
 path = "tests/contract/e_independent.rs"
 
+# WF-CUSTOM: M2-T16 发送队列状态机契约用例 [M2-T16]
+[[test]]
+name = "contract_store_outbox"
+path = "tests/contract/store_outbox.rs"
+
+# WF-CUSTOM: M2-T17 FIND-1 时钟注入契约用例 [M2-T17]
+[[test]]
+name = "contract_t17_clock"
+path = "tests/contract/t17_clock.rs"
+
+# WF-CUSTOM: M2-T17 L2 双单飞 + S3 锁收窄并发契约用例 [M2-T17]
+[[test]]
+name = "contract_t17_concurrency"
+path = "tests/contract/t17_concurrency.rs"
+
+# WF-CUSTOM: M2-T18 性能基准 B1-B4（release 跑；debug 自动 ignore） [M2-T18]
+[[test]]
+name = "store_bench"
+path = "tests/store_bench.rs"
+
+# WF-CUSTOM: Batch F tester 独立验证补充用例（9 方向：outbox 边界/R3 三序/L2 风暴/PublishTicket/
+# 时钟边界/D-07/迁移 v3→v4/headless-IPC 契约） [2026-12]
+[[test]]
+name = "contract_f_independent"
+path = "tests/contract/f_independent.rs"
+
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]
 name = "live"

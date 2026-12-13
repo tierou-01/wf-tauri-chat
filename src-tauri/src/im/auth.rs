@@ -13,6 +13,7 @@ use crate::config::Config;
 use crate::crypto::aes;
 use crate::crypto::token::{decode_im_token, ImToken};
 use crate::crypto::CryptoError;
+use crate::im::clock::{Clock, SystemClock};
 use crate::im::error::{AuthError, ImError};
 use crate::store::cred::Cred;
 
@@ -79,6 +80,15 @@ struct LoginResponse {
 
 /// 账号密码登录：POST /login_pwd -> 解 IM token -> LoginResult。
 pub async fn login_pwd(cfg: &Config, cred: &Cred) -> Result<LoginResult, ImError> {
+    login_pwd_at(cfg, cred, SystemClock.now_hour()).await
+}
+
+/// WF-CUSTOM: FIND-1 可注入 now_hour 的登录变体（固定时钟/测试用，token 24h 校验不读系统时钟） [M2-T17]
+pub async fn login_pwd_at(
+    cfg: &Config,
+    cred: &Cred,
+    now_hour: u32,
+) -> Result<LoginResult, ImError> {
     let url = format!("{}/login_pwd", cfg.app_server.trim_end_matches('/'));
     let body = LoginPwdRequest {
         mobile: &cred.mobile,
@@ -117,7 +127,7 @@ pub async fn login_pwd(cfg: &Config, cred: &Cred) -> Result<LoginResult, ImError
     let result = parsed
         .result
         .ok_or_else(|| ImError::Protocol("登录响应缺少 result".to_string()))?;
-    let im_token = decode_im_token(&result.token, aes::current_hour()).map_err(|e| match e {
+    let im_token = decode_im_token(&result.token, now_hour).map_err(|e| match e {
         CryptoError::TokenDecrypt => ImError::Auth(AuthError::TokenExpired),
         other => ImError::Protocol(other.to_string()),
     })?;

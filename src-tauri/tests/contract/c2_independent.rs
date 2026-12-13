@@ -12,7 +12,7 @@
 //      d3_dispatcher_rofl_kicked_is_terminal_no_resurrection、
 //      pin_c2_01_set_conn_should_reject_illegal_transitions（C2-01 收口后翻转为常跑）
 //   D4 events 常量：d4_event_names_byte_and_char_exact、d4_ipc_event_payload_json_round_trip_all_variants
-//   D5 headless 退出码：d5_exit_code_reference_matrix、d5_headless_usage_errors_exit5
+//   D5 headless 退出码：d5_exit_code_reference_matrix、d5_headless_usage_errors_exit6
 //   D6 gen-golden --check：d6_gen_golden_check_exit0_three_idempotent_lines（只读，不改 scripts）
 //   D7 live/headless skip：d7_headless_no_credentials_exit2_hint_without_leak、
 //      d7_headless_login_network_unreachable_exit4_no_leak、
@@ -683,7 +683,7 @@ async fn run_headless(
     }
 }
 
-/// 退出码参照矩阵（headless.rs 头注释冻结契约：0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 用法）。
+/// 退出码参照矩阵（headless.rs 头注释冻结契约：0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 存储 / 6 用法）。
 /// headless 的 exit_code 为 bin crate 私有函数无法直接链接，此处以 IpcError 语义码为桥：
 /// auth→2、protocol/server→3、network/timeout→4；2/3/4/5 四档另由真实进程用例实测。
 #[test]
@@ -715,12 +715,12 @@ fn d5_exit_code_reference_matrix() {
     }
 }
 
-/// 用法错误路径：无参数 / 未知子命令 → 退出码 5 + 用法提示。
+/// 用法错误路径：无参数 / 未知子命令 → 退出码 6 + 用法提示（M2-T18：5 改为存储错误）。
 #[tokio::test]
-async fn d5_headless_usage_errors_exit5() {
+async fn d5_headless_usage_errors_exit6() {
     let home = tempfile::tempdir().expect("tempdir");
     let no_args = run_headless(home.path(), &[], &[]).await;
-    assert_eq!(no_args.code, 5, "无参数应退出码 5：stderr={}", no_args.stderr);
+    assert_eq!(no_args.code, 6, "无参数应退出码 6：stderr={}", no_args.stderr);
     assert!(no_args.stderr.contains("用法"), "应打印用法：{}", no_args.stderr);
     assert!(
         no_args.stderr.contains("退出码"),
@@ -729,7 +729,7 @@ async fn d5_headless_usage_errors_exit5() {
     );
 
     let bad = run_headless(home.path(), &[], &["bogus"]).await;
-    assert_eq!(bad.code, 5, "未知子命令应退出码 5：stderr={}", bad.stderr);
+    assert_eq!(bad.code, 6, "未知子命令应退出码 6：stderr={}", bad.stderr);
     assert!(
         bad.stderr.contains("未知子命令") && bad.stderr.contains("bogus"),
         "应回显未知子命令名：{}",

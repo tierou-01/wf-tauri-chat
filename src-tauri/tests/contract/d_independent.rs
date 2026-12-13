@@ -148,14 +148,14 @@ async fn downgrade_to_v1(db: &Db) {
             .expect("drop index");
     }
     // WF-CUSTOM: v3 库降级为等价 v1——摘除 0002 索引与 0003 资料表，删除 v2/v3 迁移记录 [M2-T15]
-    for table in ["users", "groups"] {
+    for table in ["users", "groups", "outbox"] {
         let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
         sqlx::raw_sql(sql)
             .execute(db.pool())
             .await
-            .expect("drop profile table");
+            .expect("drop profile/outbox table");
     }
-    sqlx::query("DELETE FROM _wf_migrations WHERE version IN (2, 3)")
+    sqlx::query("DELETE FROM _wf_migrations WHERE version IN (2, 3, 4)")
         .execute(db.pool())
         .await
         .expect("delete v2/v3 records");
@@ -303,20 +303,20 @@ async fn concurrent_placeholder_ack_interleave_converges() {
 #[tokio::test]
 async fn fresh_db_migrates_to_v3() {
     let db = Db::open_in_memory().await.expect("open");
-    assert_eq!(db.schema_version().await.expect("version"), 3, "全新库应迁移到 v3");
+    assert_eq!(db.schema_version().await.expect("version"), 4, "全新库应迁移到 v4");
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .expect("versions");
-    assert_eq!(versions, vec![1, 2, 3]);
+    assert_eq!(versions, vec![1, 2, 3, 4]);
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
     )
     .fetch_all(db.pool())
     .await
     .expect("tables");
-    for expected in ["_wf_migrations", "conversations", "groups", "meta", "messages", "users"] {
+    for expected in ["_wf_migrations", "conversations", "groups", "meta", "messages", "outbox", "users"] {
         assert!(tables.iter().any(|name| name == expected), "缺表 {expected}");
     }
     let indexes: Vec<String> = sqlx::query_scalar(
@@ -359,7 +359,7 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
     db.pool().close().await;
 
     let db2 = Db::open(&path).await.expect("v1 升级打开");
-    assert_eq!(db2.schema_version().await.expect("version"), 3, "v1 库应升级到 v3");
+    assert_eq!(db2.schema_version().await.expect("version"), 4, "v1 库应升级到 v4");
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.1"));
     assert!(backup.exists(), "v1→v3 升级前应生成 wf.db.bak.1");
     #[cfg(unix)]
@@ -389,7 +389,7 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
             .fetch_all(db2.pool())
             .await
             .expect("versions");
-    assert_eq!(versions, vec![1, 2, 3], "迁移记录应补齐 v2/v3");
+    assert_eq!(versions, vec![1, 2, 3, 4], "迁移记录应补齐 v2/v3/v4");
 }
 
 /// 篡改已发布迁移脚本内容（以 checksum 篡改等价模拟）→ 再开库必须报错 Migration{version}。
@@ -843,7 +843,7 @@ async fn file_and_dir_permissions_including_backup() {
     downgrade_to_v1(&db).await;
     db.pool().close().await;
     let db2 = Db::open(&path).await.expect("reopen");
-    assert_eq!(db2.schema_version().await.expect("version"), 3);
+    assert_eq!(db2.schema_version().await.expect("version"), 4);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

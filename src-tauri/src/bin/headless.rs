@@ -1,6 +1,7 @@
 // WF-CUSTOM: M1 验收入口 wf-headless（源码零 tauri 引用、运行时不链接 webkit/gtk（ldd 实证）；
 // 构建图仍含 tauri（lib 非可选依赖），M2 feature 门控化） [M1-C2]
-// 子命令 login|connect|send|watch；退出码 0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 用法错误。
+// 子命令 login|connect|send|watch|conversations|history|unread|profile|ingest <n>；
+// 退出码 0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 存储 / 6 用法错误。
 // 凭据纪律：只从 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 文件读取；日志脱敏
 // （token/secret/password 不出现，复用既有 Debug 脱敏）。
 use std::path::PathBuf;
@@ -10,10 +11,18 @@ use std::time::Duration;
 
 use wf_tauri_chat_lib::config::Config;
 use wf_tauri_chat_lib::im::auth::login_pwd;
+use wf_tauri_chat_lib::im::clock::SystemClock;
+use wf_tauri_chat_lib::im::engine::{EngineConfig, ImEngine};
 use wf_tauri_chat_lib::im::error::ImError;
+use wf_tauri_chat_lib::im::pull::PullType;
 use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
 use wf_tauri_chat_lib::im::session::ImSession;
+use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::cred::Cred;
+use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_GAP_EVENTS};
+use wf_tauri_chat_lib::store::error::StoreError;
+use wf_tauri_chat_lib::store::message::MessageStore;
+use wf_tauri_chat_lib::store::profile::ProfileStore;
 
 /// 成功
 const EXIT_OK: u8 = 0;
@@ -23,8 +32,10 @@ const EXIT_AUTH: u8 = 2;
 const EXIT_PROTOCOL: u8 = 3;
 /// 网络/超时错误
 const EXIT_NETWORK: u8 = 4;
+/// 存储错误（DB 打开/迁移/读写失败）
+const EXIT_STORE: u8 = 5;
 /// 用法/配置错误
-const EXIT_USAGE: u8 = 5;
+const EXIT_USAGE: u8 = 6;
 
 /// watch 等待首条消息的超时（秒）；进具名常量，不散落硬编码
 const WATCH_TIMEOUT_SECS: u64 = 60;
@@ -34,6 +45,25 @@ const SEND_TARGET: &str = "echo_bot";
 const SEND_CONV_TYPE: i32 = 0;
 /// send 会话 line
 const SEND_LINE: i32 = 0;
+/// history 单次读取上限（M2 验收入口）
+const HISTORY_LIMIT: u32 = 50;
+/// conversations 单次读取上限
+const CONVERSATIONS_LIMIT: u32 = 200;
+/// ingest 最大拉取轮数（防拉取风暴）
+const MAX_INGEST_ROUNDS: u32 = 64;
+
+/// 子命令（ingest 携带拉取轮数）。
+enum Command {
+    Login,
+    Connect,
+    Send,
+    Watch,
+    Conversations,
+    History,
+    Unread,
+    Profile,
+    Ingest(u32),
+}
 
 /// ImError -> 退出码（0 成功不在此列；鉴权 2 / 协议 3 / 网络 4）。
 fn exit_code(err: &ImError) -> u8 {
@@ -44,9 +74,58 @@ fn exit_code(err: &ImError) -> u8 {
     }
 }
 
+/// StoreError -> 诊断类别（不含路径/内容明文）。
+fn store_category(err: &StoreError) -> &'static str {
+    match err {
+        StoreError::Io { .. } => "io",
+        StoreError::Sql(_) => "sql",
+        StoreError::Migration { .. } => "migration",
+        StoreError::NotFound => "not_found",
+        StoreError::Locked => "locked",
+        StoreError::Corrupt => "corrupt",
+    }
+}
+
 fn usage() {
-    eprintln!("用法: wf-headless <login|connect|send|watch> [更多子命令...]");
-    eprintln!("退出码: 0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 用法错误");
+    eprintln!(
+        "用法: wf-headless <login|connect|send|watch|conversations|history|unread|profile|ingest <n>>"
+    );
+    eprintln!("退出码: 0 成功 / 2 鉴权 / 3 协议 / 4 网络 / 5 存储 / 6 用法错误");
+}
+
+/// 解析子命令序列（ingest 后必须跟轮数 n）。
+fn parse_commands(args: &[String]) -> Result<Vec<Command>, String> {
+    let mut commands = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "login" => commands.push(Command::Login),
+            "connect" => commands.push(Command::Connect),
+            "send" => commands.push(Command::Send),
+            "watch" => commands.push(Command::Watch),
+            "conversations" => commands.push(Command::Conversations),
+            "history" => commands.push(Command::History),
+            "unread" => commands.push(Command::Unread),
+            "profile" => commands.push(Command::Profile),
+            "ingest" => {
+                let raw = args
+                    .get(index + 1)
+                    .ok_or_else(|| "ingest 缺少轮数 <n>".to_string())?;
+                let rounds = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("ingest 轮数非法: {raw}"))?;
+                if rounds == 0 {
+                    return Err("ingest 轮数必须 >0".to_string());
+                }
+                commands.push(Command::Ingest(rounds.min(MAX_INGEST_ROUNDS)));
+                index += 1;
+            }
+            other => return Err(format!("未知子命令: {other}")),
+        }
+        index += 1;
+    }
+    Ok(commands)
 }
 
 /// 进程唯一 clientId（同平台互踢规避：hostname + pid）。
@@ -140,6 +219,19 @@ impl Flow {
     }
 }
 
+/// 打开本地库（WF_DATA_DIR > dirs::data_dir()/wf-tauri-chat/wf.db）。
+async fn open_db() -> Result<Arc<Db>, u8> {
+    let dir = Db::data_dir().ok_or_else(|| {
+        eprintln!("store: 无法定位数据目录（WF_DATA_DIR 或 dirs::data_dir）");
+        EXIT_STORE
+    })?;
+    let path = dir.join(DB_FILE_NAME);
+    Db::open(&path).await.map(Arc::new).map_err(|err| {
+        eprintln!("store open failed: {}", store_category(&err));
+        EXIT_STORE
+    })
+}
+
 /// login：app-server /login_pwd（token 不下发 IPC，只打印 userId/userName）。
 async fn cmd_login(cfg: &Config, cred: &Cred) -> Result<(), u8> {
     let login = login_pwd(cfg, cred)
@@ -230,6 +322,153 @@ async fn cmd_watch(flow: &mut Flow) -> Result<(), u8> {
     }
 }
 
+/// conversations：本地会话列表（top DESC, last_ts DESC）。
+async fn cmd_conversations() -> Result<(), u8> {
+    let db = open_db().await?;
+    let rows = ConversationStore::list(&db, CONVERSATIONS_LIMIT, 0)
+        .await
+        .map_err(|err| {
+            eprintln!("conversations failed: {}", store_category(&err));
+            EXIT_STORE
+        })?;
+    let first = rows
+        .first()
+        .map(|row| format!("{}-{}", row.conv_type, row.target))
+        .unwrap_or_default();
+    println!("conversations ok: count={} first={first}", rows.len());
+    Ok(())
+}
+
+/// history：全部会话本地历史（每会话取最新一页，seq 升序）+ gap 计数。
+async fn cmd_history() -> Result<(), u8> {
+    let db = open_db().await?;
+    let conversations = ConversationStore::list(&db, CONVERSATIONS_LIMIT, 0)
+        .await
+        .map_err(|err| {
+            eprintln!("history conversations failed: {}", store_category(&err));
+            EXIT_STORE
+        })?;
+    let conversation_count = conversations.len();
+    let mut total = 0usize;
+    let mut seqs: Vec<String> = Vec::new();
+    for row in conversations {
+        let key = ConvKey::new(row.conv_type, row.target.clone(), row.line);
+        let messages = MessageStore::page(&db, key, None, HISTORY_LIMIT)
+            .await
+            .map_err(|err| {
+                eprintln!("history page failed: {}", store_category(&err));
+                EXIT_STORE
+            })?;
+        total += messages.len();
+        seqs.extend(
+            messages
+                .iter()
+                .filter_map(|message| message.seq)
+                .map(|seq| seq.to_string()),
+        );
+    }
+    let gap = db
+        .meta_get(META_GAP_EVENTS)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "0".to_string());
+    println!(
+        "history ok: conversations={conversation_count} messages={total} seqs=[{}] gap_events={gap}",
+        seqs.join(",")
+    );
+    Ok(())
+}
+
+/// unread：全部会话未读和（A3：total_unread == Σ unread）。
+async fn cmd_unread() -> Result<(), u8> {
+    let db = open_db().await?;
+    let total = ConversationStore::total_unread(&db)
+        .await
+        .map_err(|err| {
+            eprintln!("unread failed: {}", store_category(&err));
+            EXIT_STORE
+        })?;
+    println!("unread ok: total={total}");
+    Ok(())
+}
+
+/// profile：本地资料缓存计数（users/groups）。
+async fn cmd_profile() -> Result<(), u8> {
+    let db = open_db().await?;
+    let users = ProfileStore::count_users(&db).await.map_err(|err| {
+        eprintln!("profile users failed: {}", store_category(&err));
+        EXIT_STORE
+    })?;
+    let groups = ProfileStore::count_groups(&db).await.map_err(|err| {
+        eprintln!("profile groups failed: {}", store_category(&err));
+        EXIT_STORE
+    })?;
+    println!("profile ok: users={users} groups={groups}");
+    Ok(())
+}
+
+/// ingest <n>：T18 生产接线——MP 拉取 -> engine.ingest_batch -> 成功后才推进 read_head。
+///
+/// WF-CUSTOM: D-07 语义——入库失败轮次不推进 read_head（engine.ingest_pulled 返回 Err 即
+/// 退出 5，游标保持，重拉幂等）；gap 计数随 ingest_batch 置位写入 meta [M2-T18]
+async fn cmd_ingest(flow: &mut Flow, rounds: u32) -> Result<(), u8> {
+    let session = flow.ensure_session().await?;
+    let db = open_db().await?;
+    let stored_head = db.read_head().await.map_err(|err| {
+        eprintln!("store read_head failed: {}", store_category(&err));
+        EXIT_STORE
+    })?;
+    session.attach_store(Arc::clone(&db)).await.map_err(|err| {
+        eprintln!("store attach failed: {}", store_category(&err));
+        EXIT_STORE
+    })?;
+    // WF-CUSTOM: 重启后以库值（上次已拉取位置）为起点，CONNACK msg_head（最新）不得覆盖，
+    // 否则离线消息会被跳过（T18 headless ingest 离线补齐） [M2-T18]
+    session.restore_read_head(stored_head);
+    let engine = ImEngine::new(
+        session.clone(),
+        Arc::clone(&db),
+        EngineConfig::new(
+            session.login_result().user_id.clone(),
+            Arc::new(SystemClock),
+        ),
+    );
+    let mut stored = 0usize;
+    for _ in 0..rounds {
+        let result = session
+            .pull_messages_raw(PullType::Normal)
+            .await
+            .map_err(|err| {
+                eprintln!("ingest pull failed: {err}");
+                exit_code(&err)
+            })?;
+        let current = result.current;
+        let head = result.head;
+        let count = engine.ingest_pulled(result).await.map_err(|err| {
+            eprintln!("ingest store failed: {}", store_category(&err));
+            EXIT_STORE
+        })?;
+        stored += count;
+        if current >= head {
+            break;
+        }
+    }
+    let gap = db
+        .meta_get(META_GAP_EVENTS)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "0".to_string());
+    println!(
+        "ingest ok: stored={} read_head={} gap_events={}",
+        stored,
+        session.read_head(),
+        gap
+    );
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -237,13 +476,14 @@ async fn main() -> ExitCode {
         usage();
         return ExitCode::from(EXIT_USAGE);
     }
-    for arg in &args {
-        if !matches!(arg.as_str(), "login" | "connect" | "send" | "watch") {
-            eprintln!("未知子命令: {arg}");
+    let commands = match parse_commands(&args) {
+        Ok(commands) => commands,
+        Err(message) => {
+            eprintln!("{message}");
             usage();
             return ExitCode::from(EXIT_USAGE);
         }
-    }
+    };
     let cfg = match Config::load() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -261,14 +501,17 @@ async fn main() -> ExitCode {
         session: None,
     };
     let mut code = EXIT_OK;
-    for arg in &args {
-        let result = match arg.as_str() {
-            "login" => cmd_login(&flow.cfg, &flow.cred).await,
-            "connect" => cmd_connect(&mut flow).await,
-            "send" => cmd_send(&mut flow).await,
-            "watch" => cmd_watch(&mut flow).await,
-            // 参数已在入口校验；此处兜底为用法错误，避免产品代码 panic
-            _ => Err(EXIT_USAGE),
+    for command in commands {
+        let result = match command {
+            Command::Login => cmd_login(&flow.cfg, &flow.cred).await,
+            Command::Connect => cmd_connect(&mut flow).await,
+            Command::Send => cmd_send(&mut flow).await,
+            Command::Watch => cmd_watch(&mut flow).await,
+            Command::Conversations => cmd_conversations().await,
+            Command::History => cmd_history().await,
+            Command::Unread => cmd_unread().await,
+            Command::Profile => cmd_profile().await,
+            Command::Ingest(rounds) => cmd_ingest(&mut flow, rounds).await,
         };
         match result {
             Ok(()) => {}

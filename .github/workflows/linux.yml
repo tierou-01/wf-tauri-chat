@@ -51,6 +51,36 @@ jobs:
             echo "clippy 组件缺失，跳过 cargo clippy"
           fi
 
+  store_bench:
+    name: store_bench
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # WF-CUSTOM: F-2 墙钟阈值负载敏感，串行跑（--test-threads=1）避免并行争用造成假红 [M2-F2]
+      - name: cargo test --release --test store_bench (B1-B4 读数；墙钟阈值负载敏感，串行跑)
+        working-directory: src-tauri
+        run: cargo test --release --test store_bench -- --test-threads=1
+
+  migrations-guard:
+    name: migrations-guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: historical migration scripts unchanged (R8)
+        working-directory: src-tauri
+        run: |
+          # WF-CUSTOM: 迁移纪律——历史脚本只增不改；0001/0002/0003 与基线 diff 必须为空 [M2-T18]
+          base="m2b-conv"
+          if ! git rev-parse --verify "$base" >/dev/null 2>&1; then
+            base="HEAD~1"
+          fi
+          git diff --exit-code "$base" -- \
+            migrations/0001_init.sql \
+            migrations/0002_indexes.sql \
+            migrations/0003_profile_cache.sql
+
   secret-scan:
     name: secret-scan
     runs-on: ubuntu-latest

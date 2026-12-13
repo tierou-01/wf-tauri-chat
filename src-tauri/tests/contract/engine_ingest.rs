@@ -13,10 +13,13 @@ use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
-use wf_tauri_chat_lib::pb::msgs::{ConnectAckPayload, Conversation, Message, MessageContent};
-use wf_tauri_chat_lib::store::conversation::ConvKey;
+use wf_tauri_chat_lib::pb::msgs::{
+    ConnectAckPayload, Conversation, Message, MessageContent, PullMessageResult,
+};
+use wf_tauri_chat_lib::store::error::StoreError;
+use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::db::Db;
-use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus};
+use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
 /// WF-CUSTOM: T13 起 engine 在 MessageStored 后追加 ConversationUpdated；helper 跳过会话事件，
 /// 保持既有用例对消息事件的断言序列不变 [M2-T13]
@@ -196,6 +199,139 @@ async fn engine_stores_fields() {
         .find(|message| message.message_id == Some(8))
         .expect("self message");
     assert!(mine.is_from_self);
+
+    handle.shutdown().await;
+}
+
+/// T18 生产接线：ingest_pulled 成功轮次推进 read_head 并落库。
+#[tokio::test]
+async fn ingest_pulled_success_advances_read_head() {
+    let db = Arc::new(Db::open_in_memory().await.expect("open"));
+    let session = session();
+    session.attach_store(Arc::clone(&db)).await.expect("attach");
+    let engine = ImEngine::new(
+        session.clone(),
+        Arc::clone(&db),
+        EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000))),
+    );
+    let result = PullMessageResult {
+        messages: vec![message(100, "other", "hello")],
+        current: 7,
+        head: 7,
+    };
+    let stored = engine.ingest_pulled(result).await.expect("ingest");
+    assert_eq!(stored, 1);
+    assert_eq!(session.read_head(), 7, "成功轮次应推进 read_head");
+    assert_eq!(db.read_head().await.expect("read_head"), 7, "read_head 应落库");
+}
+
+/// D-07：入库失败轮次不推进 read_head（headless ingest 生产接线语义）。
+#[tokio::test]
+async fn ingest_pulled_store_failure_keeps_read_head() {
+    let db = Arc::new(Db::open_in_memory().await.expect("open"));
+    let session = session();
+    session.attach_store(Arc::clone(&db)).await.expect("attach");
+    let engine = ImEngine::new(
+        session.clone(),
+        Arc::clone(&db),
+        EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000))),
+    );
+    // 破坏 messages 表，强制入库失败（StoreFailed 路径）
+    sqlx::raw_sql(sqlx::AssertSqlSafe("DROP TABLE messages".to_string()))
+        .execute(db.pool())
+        .await
+        .expect("drop messages");
+    let result = PullMessageResult {
+        messages: vec![message(100, "other", "will-fail")],
+        current: 5,
+        head: 5,
+    };
+    let err = engine
+        .ingest_pulled(result)
+        .await
+        .expect_err("入库失败应返回 Err");
+    assert!(matches!(err, StoreError::Sql(_)), "应为 SQL 错误: {err:?}");
+    assert_eq!(session.read_head(), 0, "D-07：失败轮次不得推进 read_head");
+    assert_eq!(db.read_head().await.expect("read_head"), 0);
+}
+
+/// F-1 回归：插入成功但 apply_message 失败的消息，重拉命中 Duplicate 时补偿重放会话元数据；
+/// 已计入的重复消息只发 Duplicate，不重复累加未读。
+#[tokio::test]
+async fn engine_duplicate_replays_conversation_compensation() {
+    let db = Arc::new(Db::open_in_memory().await.expect("open"));
+    let engine = ImEngine::new(
+        session(),
+        Arc::clone(&db),
+        EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000))),
+    );
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut handle = engine.spawn(rx);
+
+    // 模拟「插入成功但 apply_message 失败」：直接入库，不更新会话（会话行缺失）
+    let lost = StoredMessage {
+        seq: None,
+        message_id: Some(100),
+        conv_type: 0,
+        target: "echo_bot".to_string(),
+        line: 0,
+        from_user: "other".to_string(),
+        to_user: "SYNTH-user".to_string(),
+        content_type: 0,
+        searchable: "lost-conv".to_string(),
+        push_content: "lost-conv".to_string(),
+        raw_content: None,
+        persist_flag: 3,
+        server_ts: 12345,
+        local_ts: 1000,
+        status: MsgStatus::Sent,
+        error_code: None,
+        is_from_self: false,
+        gap_before: false,
+    };
+    let seq = MessageStore::insert(&db, &lost)
+        .await
+        .expect("insert")
+        .expect("应插入");
+    let key = ConvKey::new(0, "echo_bot", 0);
+    assert!(
+        ConversationStore::get(&db, key.clone()).await.expect("get").is_none(),
+        "前置：会话尚未计入该消息"
+    );
+
+    // 重拉同一消息 -> Duplicate + 补偿 ConversationUpdated
+    tx.send(PushEvent::Message(message(100, "other", "lost-conv")))
+        .expect("send");
+    let mut duplicate = false;
+    let mut updated = None;
+    for _ in 0..2 {
+        match handle.next_event().await.expect("event") {
+            EngineEvent::Duplicate { message_id } => {
+                assert_eq!(message_id, 100);
+                duplicate = true;
+            }
+            EngineEvent::ConversationUpdated(row) => updated = Some(row),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert!(duplicate, "重拉应命中 Duplicate 分支");
+    let row = updated.expect("补偿应产出 ConversationUpdated");
+    assert_eq!(row.last_seq, seq, "补偿应把会话 last_seq 推进到该消息");
+    assert_eq!(row.last_message_id, 100);
+    assert_eq!(row.unread, 1, "补偿应补记未读");
+
+    // 再次重拉：会话已计入 -> 只发 Duplicate，不重复累加未读
+    tx.send(PushEvent::Message(message(100, "other", "lost-conv")))
+        .expect("send");
+    match handle.next_event().await.expect("event") {
+        EngineEvent::Duplicate { message_id } => assert_eq!(message_id, 100),
+        other => panic!("unexpected event: {other:?}"),
+    }
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("会话行");
+    assert_eq!(row.unread, 1, "已计入的重复消息不得重复累加未读");
 
     handle.shutdown().await;
 }

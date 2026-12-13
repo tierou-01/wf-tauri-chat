@@ -4,4 +4,5 @@ pub mod cred;
 pub mod db;
 pub mod error;
 pub mod message;
+pub mod outbox;
 pub mod profile;

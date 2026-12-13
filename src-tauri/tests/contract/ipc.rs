@@ -14,14 +14,22 @@ use wf_tauri_chat_lib::im::error::{AuthError, ImError};
 use wf_tauri_chat_lib::im::send::Sent;
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
-use wf_tauri_chat_lib::ipc::commands::{self, IpcError, SendTextArgs};
+use wf_tauri_chat_lib::ipc::commands::{
+    self, list_conversations, list_messages, mark_read, profile_counts, set_flags, total_unread,
+    IpcError, SendTextArgs,
+};
 use wf_tauri_chat_lib::ipc::dto::{
-    string_to_u64, u64_to_string, ConnStateDto, LogErrorDto, MsgFailedDto, MsgReceivedDto,
-    MsgSentDto,
+    string_to_u64, u64_to_string, ConnStateDto, ConversationRowDto, LogErrorDto,
+    MsgFailedDto, MsgReceivedDto, MsgSentDto, ProfileCountDto, ProfileUpdatedDto, StoredMessageDto,
+    UnreadDto,
 };
 use wf_tauri_chat_lib::ipc::events::{
-    IpcEvent, CONN_STATE, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
+    IpcEvent, CONN_STATE, CONVERSATION_UPDATED, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
+    MSG_STORED, PROFILE_UPDATED,
 };
+use wf_tauri_chat_lib::store::conversation::{ConversationRow, ConversationStore};
+use wf_tauri_chat_lib::store::db::Db;
+use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::{ConnectAckPayload, Conversation, Message, MessageContent};
@@ -402,4 +410,154 @@ async fn commands_disconnect_sets_disconnected_state() {
     );
     commands::disconnect(&session).await.expect("disconnect");
     assert_eq!(session.state().conn, ConnState::Disconnected);
+}
+
+// ---------------------------------------------------------------------------
+// M2 IPC 扩展快照（T18：u64→string、事件名、命令层形状）
+// ---------------------------------------------------------------------------
+
+fn m2_stored_message(id: u64, target: &str, text: &str, local_ts: i64) -> StoredMessage {
+    StoredMessage {
+        seq: None,
+        message_id: Some(id),
+        conv_type: 0,
+        target: target.to_string(),
+        line: 0,
+        from_user: "SYNTH-peer".to_string(),
+        to_user: "SYNTH-user".to_string(),
+        content_type: 0,
+        searchable: text.to_string(),
+        push_content: text.to_string(),
+        raw_content: None,
+        persist_flag: 3,
+        server_ts: local_ts,
+        local_ts,
+        status: MsgStatus::Sent,
+        error_code: None,
+        is_from_self: false,
+        gap_before: false,
+    }
+}
+
+fn m2_conversation_row() -> ConversationRow {
+    ConversationRow {
+        conv_type: 0,
+        target: "echo_bot".to_string(),
+        line: 0,
+        last_seq: 4611686018427387905,
+        last_message_id: 4611686018427387905,
+        last_from_user: "SYNTH-peer".to_string(),
+        last_content_type: 0,
+        last_summary: "SYNTH-text".to_string(),
+        last_ts: 1760000000,
+        unread: 3,
+        top: true,
+        mute: false,
+        read_seq: 4611686018427387904,
+        updated_at: 1760000001,
+    }
+}
+
+/// 会话行 DTO：64 位字段一律 string（JS Number 精度安全）。
+#[test]
+fn m2_conversation_row_dto_u64_strings() {
+    let dto = ConversationRowDto::from(m2_conversation_row());
+    let json = serde_json::to_string(&dto).expect("serialize");
+    assert!(json.contains("\"last_seq\":\"4611686018427387905\""));
+    assert!(json.contains("\"last_message_id\":\"4611686018427387905\""));
+    assert!(json.contains("\"read_seq\":\"4611686018427387904\""));
+    assert!(json.contains("\"last_ts\":\"1760000000\""));
+    assert!(json.contains("\"updated_at\":\"1760000001\""));
+}
+
+/// 历史消息 DTO：seq/message_id/server_ts/local_ts 为 string；message_id 可空。
+#[test]
+fn m2_stored_message_dto_u64_strings() {
+    let mut message = m2_stored_message(4611686018427387905, "echo_bot", "hi", 1760000000);
+    message.seq = Some(4611686018427387904);
+    let dto = StoredMessageDto::from(message);
+    let json = serde_json::to_string(&dto).expect("serialize");
+    assert!(json.contains("\"seq\":\"4611686018427387904\""));
+    assert!(json.contains("\"message_id\":\"4611686018427387905\""));
+    assert!(json.contains("\"server_ts\":\"1760000000\""));
+    assert!(json.contains("\"local_ts\":\"1760000000\""));
+
+    let mut placeholder = m2_stored_message(0, "echo_bot", "pending", 1000);
+    placeholder.message_id = None;
+    placeholder.seq = Some(1);
+    let dto = StoredMessageDto::from(placeholder);
+    let json = serde_json::to_string(&dto).expect("serialize");
+    assert!(json.contains("\"message_id\":null"), "本地占位 message_id 应为 null");
+}
+
+/// M2 事件名与负载形状（conversation/updated、msg/stored、profile/updated）。
+#[test]
+fn m2_event_names_and_payloads() {
+    let row = ConversationRowDto::from(m2_conversation_row());
+    let event = IpcEvent::ConversationUpdated(row);
+    assert_eq!(event.name(), CONVERSATION_UPDATED);
+    let json = event.payload_json().expect("json");
+    assert!(json.contains("\"event\":\"conversation/updated\""));
+
+    let message = StoredMessageDto::from(m2_stored_message(7, "echo_bot", "hi", 1000));
+    let event = IpcEvent::MsgStored(message);
+    assert_eq!(event.name(), MSG_STORED);
+    assert!(event.payload_json().expect("json").contains("\"event\":\"msg/stored\""));
+
+    let profile = ProfileUpdatedDto {
+        kind: "user".to_string(),
+        ids: vec!["u1".to_string()],
+    };
+    let event = IpcEvent::ProfileUpdated(profile);
+    assert_eq!(event.name(), PROFILE_UPDATED);
+    assert!(event.payload_json().expect("json").contains("\"event\":\"profile/updated\""));
+}
+
+/// M2 命令层：list_conversations/list_messages/total_unread/mark_read/set_flags/profile_counts。
+#[tokio::test]
+async fn m2_commands_roundtrip() {
+    let db = Db::open_in_memory().await.expect("open");
+    let mut message = m2_stored_message(4611686018427387905, "echo_bot", "hi", 1000);
+    let seq = MessageStore::insert(&db, &message)
+        .await
+        .expect("insert")
+        .expect("seq");
+    message.seq = Some(seq);
+    ConversationStore::apply_message(&db, &message, "SYNTH-user", 1000)
+        .await
+        .expect("apply");
+
+    let rows = list_conversations(&db, 10, 0).await.expect("list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last_message_id, "4611686018427387905");
+    assert_eq!(rows[0].unread, 1);
+
+    let page = list_messages(&db, 0, "echo_bot", 0, None, 10)
+        .await
+        .expect("page");
+    assert_eq!(page.messages.len(), 1);
+    assert_eq!(page.messages[0].seq, seq.to_string());
+    assert!(!page.has_more);
+
+    let unread = total_unread(&db).await.expect("unread");
+    assert_eq!(unread, UnreadDto { total: 1 });
+    mark_read(&db, 0, "echo_bot", 0, seq.to_string())
+        .await
+        .expect("mark_read");
+    assert_eq!(total_unread(&db).await.expect("unread").total, 0);
+
+    set_flags(&db, 0, "echo_bot", 0, Some(true), Some(true))
+        .await
+        .expect("set_flags");
+    let rows = list_conversations(&db, 10, 0).await.expect("list");
+    assert!(rows[0].top && rows[0].mute);
+
+    let counts = profile_counts(&db).await.expect("counts");
+    assert_eq!(counts, ProfileCountDto { users: 0, groups: 0 });
+
+    // before_seq 非法 -> protocol 错误（不 panic）
+    let err = list_messages(&db, 0, "echo_bot", 0, Some("bad".to_string()), 10)
+        .await
+        .expect_err("非法 beforeSeq");
+    assert_eq!(err.code, "protocol");
 }

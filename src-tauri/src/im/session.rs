@@ -14,6 +14,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::config::Config;
 use crate::crypto::aes;
 use crate::im::auth::{build_connect_password, login_pwd, LoginResult};
+use crate::im::clock::{Clock, SystemClock};
 use crate::im::error::{AuthError, ImError};
 use crate::im::pull::{SeenLru, SEEN_LRU_CAPACITY};
 use crate::im::state::{ConnState, SessionState};
@@ -41,6 +42,8 @@ pub struct ImSession {
     seen: StdMutex<SeenLru>,
     /// WF-CUSTOM: M2-T11 可选存储句柄（read_head 落库；未接线时保持 M1 纯内存语义） [M2-T11]
     store: StdMutex<Option<Arc<Db>>>,
+    /// WF-CUSTOM: FIND-1 时钟注入（AES hour/超时判定可注入；生产 SystemClock，测试 FixedClock） [M2-T17]
+    clock: Arc<dyn Clock>,
 }
 
 impl ImSession {
@@ -79,6 +82,7 @@ impl ImSession {
             state: StdMutex::new(state),
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
             store: StdMutex::new(None),
+            clock: Arc::new(SystemClock),
         })
     }
 
@@ -106,17 +110,21 @@ impl ImSession {
             state: StdMutex::new(state),
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
             store: StdMutex::new(None),
+            clock: Arc::new(SystemClock),
         }
     }
 
     /// 业务请求：PUBLISH(topic, AESEncrypt(data, secret), QoS1) -> PUBACK 尾包配对。
     /// 返回 Ok(None) 表示 code=0 且无响应体；非 0 code 映射 Server(u8)。
     pub async fn request(&self, topic: &str, data: &[u8]) -> Result<Option<Bytes>, ImError> {
-        let payload = aes::encrypt(data, &self.secret, aes::current_hour());
-        let resp = {
+        let now_hour = self.clock.now_hour();
+        let payload = aes::encrypt(data, &self.secret, now_hour);
+        // WF-CUSTOM: S3 锁收窄——持锁只写帧，PUBACK 等待移出会话锁；并发请求不串行、无死锁 [M2-T17]
+        let ticket = {
             let client = self.client.lock().await;
-            client.publish(topic, &payload, 1).await?
+            client.publish_begin(topic, &payload, 1).await?
         };
+        let resp = ticket.wait().await?;
         if resp.is_empty() {
             return Ok(None);
         }
@@ -133,9 +141,26 @@ impl ImSession {
         } else {
             self.secret.as_str()
         };
-        let plain = aes::decrypt(&resp[1..], key, aes::current_hour(), true)
+        let plain = aes::decrypt(&resp[1..], key, self.clock.now_hour(), true)
             .ok_or(ImError::Auth(AuthError::TokenExpired))?;
         Ok(Some(Bytes::from(plain)))
+    }
+
+    /// WF-CUSTOM: FIND-1 注入时钟（测试用 FixedClock；生产默认 SystemClock） [M2-T17]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// 当前注入时钟（engine/send 的 local_ts 与 TTL 判定共用）。
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    /// 当前 Pending 表项数（S3 专项用例断言「pending 不泄漏」）。
+    pub async fn pending_count(&self) -> usize {
+        let client = self.client.lock().await;
+        client.pending_count()
     }
 
     /// WF-CUSTOM: 取出 MQTT 事件流（push 分发专用）。取走后 client 内接收端置 None，
@@ -217,6 +242,21 @@ impl ImSession {
         };
         *guard = Some(db);
         Ok(())
+    }
+
+    /// WF-CUSTOM: T18 headless ingest 离线补齐——把游标恢复到库值（仅 stored>0）。
+    /// CONNACK msg_head 是「最新消息 id」，直接用它会让离线消息被跳过；重启后应以库值
+    /// （上次已拉取位置）为起点。仅 headless ingest 显式调用，M1 重连路径仍走 attach_store
+    /// 的「只前进不回退」语义 [M2-T18]
+    pub fn restore_read_head(&self, stored: u64) {
+        if stored == 0 {
+            return;
+        }
+        let mut guard = match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.read_head = stored;
     }
 
     /// WF-CUSTOM: M2-T11 把当前 read_head 写回 meta（pull 推进后调用；未接线时 no-op） [M2-T11]

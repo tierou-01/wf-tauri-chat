@@ -1279,11 +1279,11 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
     db.meta_set(META_SELF_USER_ID, SELF).await.expect("meta");
 
     // 降级为等价 v2：摘除 0003 产物 + 删除 v3 迁移记录 + user_version=2
-    for table in ["users", "groups"] {
+    for table in ["users", "groups", "outbox"] {
         let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
         sqlx::raw_sql(sql).execute(db.pool()).await.expect("drop table");
     }
-    sqlx::query("DELETE FROM _wf_migrations WHERE version = 3")
+    sqlx::query("DELETE FROM _wf_migrations WHERE version IN (3, 4)")
         .execute(db.pool())
         .await
         .expect("delete v3 record");
@@ -1295,7 +1295,7 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
 
     // 重开：应升级 v3 并生成备份
     let db = Db::open(&path).await.expect("v2 → v3 reopen");
-    assert_eq!(db.schema_version().await.expect("version"), 3);
+    assert_eq!(db.schema_version().await.expect("version"), 4);
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.2"));
     assert!(backup.exists(), "v2→v3 应生成备份");
     let backup_meta = std::fs::metadata(&backup).expect("backup metadata");
@@ -1360,12 +1360,12 @@ async fn e8_reopen_idempotent_no_extra_backup() {
 
     for round in 1..=2 {
         let db = Db::open(&path).await.expect("reopen");
-        assert_eq!(db.schema_version().await.expect("version"), 3, "第 {round} 次重开版本不变");
+        assert_eq!(db.schema_version().await.expect("version"), 4, "第 {round} 次重开版本不变");
         let records: Vec<i64> = sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .expect("migrations");
-        assert_eq!(records, vec![1, 2, 3], "迁移记录应恰 3 条且不重复执行");
+        assert_eq!(records, vec![1, 2, 3, 4], "迁移记录应恰 4 条且不重复执行");
         assert_eq!(
             MessageStore::count(&db).await.expect("count"),
             1,
@@ -1383,7 +1383,7 @@ async fn e8_fresh_open_no_backup() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open fresh");
-    assert_eq!(db.schema_version().await.expect("version"), 3);
+    assert_eq!(db.schema_version().await.expect("version"), 4);
     assert!(count_backups(dir.path()).is_empty(), "全新库不应有备份");
 }
 

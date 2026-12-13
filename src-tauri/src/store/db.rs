@@ -68,6 +68,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "0003_profile_cache",
         sql: include_str!("../../migrations/0003_profile_cache.sql"),
     },
+    Migration {
+        version: 4,
+        name: "0004_outbox",
+        sql: include_str!("../../migrations/0004_outbox.sql"),
+    },
 ];
 
 /// SQLite 连接池 + 迁移状态（Clone 共享给 engine/上层）
