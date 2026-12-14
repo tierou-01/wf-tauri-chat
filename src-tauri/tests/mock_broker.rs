@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::LoginResult;
+use wf_tauri_chat_lib::im::auth::{build_connect_password_at, LoginResult};
 use wf_tauri_chat_lib::im::error::{AuthError, ImError};
 use wf_tauri_chat_lib::im::pull::{PullType, SeenLru, SEEN_LRU_CAPACITY};
 use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
@@ -391,6 +391,123 @@ fn synthetic_token_is_decodable() {
     assert_eq!(decoded.str_token, "SYNTH-strToken");
     assert_eq!(decoded.secret, "SYNTH-secret");
     assert_eq!(decoded.db_secret, "SYNTH-db");
+}
+
+/// WF-CUSTOM: T30 mock broker keyLen=32 端到端（CONNECT password AES-256 -> CONNACK -> 收发） [T30]
+/// key_len 是进程级全局状态，与 mock_broker 其余用例并行会互相污染；
+/// 本用例在子进程内以 --test-threads=1 单独执行（父进程只做编排，不触碰全局状态）。
+#[test]
+fn aes256_mock_loopback_isolated() {
+    if std::env::var_os("WF_AES256_LOOPBACK_CHILD").is_some() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let status = std::process::Command::new(exe)
+        .args(["--exact", "aes256_mock_loopback", "--test-threads=1"])
+        .env("WF_AES256_LOOPBACK_CHILD", "1")
+        .status()
+        .expect("spawn child test");
+    assert!(status.success(), "子进程 AES-256 mock 回环失败");
+}
+
+/// WF-CUSTOM: T30 keyLen=32 会话：CONNECT password AES-256 -> CONNACK -> MS 收发 [T30]
+#[tokio::test]
+async fn aes256_mock_loopback() {
+    if std::env::var_os("WF_AES256_LOOPBACK_CHILD").is_none() {
+        return;
+    }
+    let secret = "SYNTH-secret-256";
+    let token = ImToken {
+        str_token: "SYNTH-strToken-256".to_string(),
+        secret: secret.to_string(),
+        db_secret: String::new(),
+    };
+    let hour = aes::current_hour();
+    aes::set_key_len(32).expect("set_key_len(32)");
+    let password = build_connect_password_at(&token, hour);
+    assert_eq!(password.len() % 16, 0, "AES-256 密文按块对齐");
+
+    // CONNECT password AES-256 -> broker 侧同实现解密 -> CONNACK
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let mut client = MqttClient::new();
+    let ack = client
+        .connect(test_connect_opts(broker.addr(), password.clone()))
+        .await
+        .expect("CONNECT");
+    assert_eq!(ack.code, 0, "CONNACK 返回码必须为 0");
+    let frames = broker.received_frames();
+    let connect = frames
+        .iter()
+        .find_map(|p| match p {
+            Packet::Connect(c) => Some(c),
+            _ => None,
+        })
+        .expect("broker 应收到 CONNECT");
+    let plain = aes::decrypt(
+        connect.password.as_ref().expect("CONNECT password"),
+        secret,
+        hour,
+        true,
+    )
+    .expect("CONNECT password 应可 AES-256 解密");
+    assert_eq!(plain, token.str_token.as_bytes());
+
+    // 收发：send_text -> MS PUBLISH AES-256 -> PUBACK 尾包 AES-256
+    let message_id = 4_611_686_018_427_387_905u64;
+    let timestamp = 1_797_112_323_466i64;
+    let broker2 = MockBroker::start(BrokerConfig {
+        puback_extra_by_topic: [(
+            "MS".to_string(),
+            c1_puback_with_data(secret, &c1_ms_ack_data(message_id, timestamp)),
+        )]
+        .into_iter()
+        .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let mut client2 = MqttClient::new();
+    let ack2 = client2
+        .connect(test_connect_opts(broker2.addr(), password.clone()))
+        .await
+        .expect("CONNECT");
+    let payload = if ack2.payload.is_empty() {
+        ConnectAckPayload::default()
+    } else {
+        ConnectAckPayload::decode(&ack2.payload).expect("CONNACK 尾包解码")
+    };
+    let session = Arc::new(ImSession::new(
+        client2,
+        secret.to_string(),
+        ack2,
+        payload,
+        c1_login(secret),
+    ));
+    let sent = session
+        .send_text(0, "wftest001", "hello-256", 0)
+        .await
+        .expect("send_text");
+    assert_eq!(
+        sent,
+        Sent {
+            message_id,
+            server_timestamp: timestamp
+        }
+    );
+    let frames = broker2.received_frames();
+    let publish = frames
+        .iter()
+        .find_map(|p| match p {
+            Packet::Publish(p) if p.topic == "MS" => Some(p),
+            _ => None,
+        })
+        .expect("broker 应收到 MS PUBLISH");
+    let plain = aes::decrypt(&publish.payload, secret, hour, true)
+        .expect("MS 请求体应可 AES-256 解密");
+    let message = Message::decode(&plain).expect("MS 请求体解码");
+    assert_eq!(message.content.searchable_content, "hello-256");
+
+    aes::set_key_len(16).expect("reset key_len");
+    client.disconnect().await;
 }
 
 /// WF-CUSTOM: B1——连接存活中再次 connect()，旧读循环清理不得触碰新连接状态

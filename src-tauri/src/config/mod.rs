@@ -19,6 +19,10 @@ pub const DEMO_HOST: &str = "wildfirechat.cn";
 pub const PLATFORM_WINDOWS: u8 = 3;
 pub const PLATFORM_LINUX: u8 = 7;
 
+/// AES key 长度：16=AES-128（默认，对齐服务端 encrypt.use_aes256=false），32=AES-256
+pub const AES_KEY_LEN_128: u8 = 16;
+pub const AES_KEY_LEN_256: u8 = 32;
+
 /// 生效配置（三级合并后的结果）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -27,6 +31,8 @@ pub struct Config {
     pub im_port: u16,
     pub platform: u8,
     pub client_id_prefix: String,
+    /// WF-CUSTOM: AES key 长度开关（16/32），启动时接通 crypto::aes::set_key_len [T30]
+    pub aes_key_len: u8,
 }
 
 /// 配置文件里的键（camelCase，与 wf-cli-chat/config.mjs 的键名一致）
@@ -38,6 +44,8 @@ struct FileConfig {
     im_port: Option<u16>,
     platform: Option<u8>,
     client_id_prefix: Option<String>,
+    /// WF-CUSTOM: AES key 长度（16/32），config.json 字段 aesKeyLen [T30]
+    aes_key_len: Option<u8>,
 }
 
 /// 配置错误（错误文案不含任何机密值）
@@ -73,6 +81,7 @@ impl Default for Config {
                 PLATFORM_LINUX
             },
             client_id_prefix: "wftauri".to_string(),
+            aes_key_len: AES_KEY_LEN_128,
         }
     }
 }
@@ -106,7 +115,7 @@ impl Config {
                 let file_cfg: FileConfig = serde_json::from_str(&text).map_err(|_| ConfigError::ParseFile {
                     path: path.to_path_buf(),
                 })?;
-                cfg.apply_file(file_cfg);
+                cfg.apply_file(file_cfg)?;
             }
         }
         cfg.apply_env(env)?;
@@ -114,7 +123,7 @@ impl Config {
         Ok(cfg)
     }
 
-    fn apply_file(&mut self, file_cfg: FileConfig) {
+    fn apply_file(&mut self, file_cfg: FileConfig) -> Result<(), ConfigError> {
         if let Some(v) = file_cfg.app_server {
             self.app_server = v;
         }
@@ -130,6 +139,14 @@ impl Config {
         if let Some(v) = file_cfg.client_id_prefix {
             self.client_id_prefix = v;
         }
+        if let Some(v) = file_cfg.aes_key_len {
+            // WF-CUSTOM: 配置文件里的 aesKeyLen 只接受 16/32，非法值 fail-fast [T30]
+            if v != AES_KEY_LEN_128 && v != AES_KEY_LEN_256 {
+                return Err(ConfigError::InvalidEnvNumber { key: "aesKeyLen" });
+            }
+            self.aes_key_len = v;
+        }
+        Ok(())
     }
 
     fn apply_env(&mut self, env: &HashMap<String, String>) -> Result<(), ConfigError> {
@@ -152,6 +169,16 @@ impl Config {
         if let Some(v) = env.get("WF_CLIENT_ID_PREFIX").filter(|v| !v.is_empty()) {
             self.client_id_prefix = v.clone();
         }
+        if let Some(v) = env.get("WF_AES_KEY_LEN").filter(|v| !v.is_empty()) {
+            // WF-CUSTOM: AES key 长度开关，只接受 16/32；非法值 fail-fast（沿用 InvalidEnvNumber 形状） [T30]
+            let len = v
+                .parse::<u8>()
+                .map_err(|_| ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" })?;
+            if len != AES_KEY_LEN_128 && len != AES_KEY_LEN_256 {
+                return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" });
+            }
+            self.aes_key_len = len;
+        }
         Ok(())
     }
 
@@ -170,6 +197,10 @@ impl Config {
         }
         if self.platform != PLATFORM_WINDOWS && self.platform != PLATFORM_LINUX {
             return Err(ConfigError::InvalidPlatform(self.platform));
+        }
+        // WF-CUSTOM: AES key 长度兜底校验（三级合并后仍只允许 16/32） [T30]
+        if self.aes_key_len != AES_KEY_LEN_128 && self.aes_key_len != AES_KEY_LEN_256 {
+            return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" });
         }
         Ok(())
     }

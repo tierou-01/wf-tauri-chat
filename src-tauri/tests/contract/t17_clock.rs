@@ -117,6 +117,7 @@ async fn login_pwd_at_uses_injected_hour() {
         im_port: 1883,
         platform: PLATFORM_LINUX,
         client_id_prefix: "wftauri".to_string(),
+        aes_key_len: 16,
     };
     let cred = Cred::new("SYNTH-mobile", "SYNTH-password", "SYNTH-client");
     let result = login_pwd_at(&cfg, &cred, INJECTED_HOUR)

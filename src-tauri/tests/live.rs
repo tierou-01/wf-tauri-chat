@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use wf_tauri_chat_lib::config::Config;
+use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::im::auth::{build_connect_password, login_pwd};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::mqtt::client::{ConnectOpts, MqttClient};
@@ -67,7 +68,13 @@ fn load_test_cred() -> Option<(String, String)> {
 /// 真机配置：只从 WF_* 环境变量读取；未设置 WF_IM_HOST 时跳过。
 fn live_config() -> Option<Config> {
     let mut env = HashMap::new();
-    for key in ["WF_APP_SERVER", "WF_IM_HOST", "WF_IM_PORT", "WF_PLATFORM"] {
+    for key in [
+        "WF_APP_SERVER",
+        "WF_IM_HOST",
+        "WF_IM_PORT",
+        "WF_PLATFORM",
+        "WF_AES_KEY_LEN",
+    ] {
         if let Ok(value) = std::env::var(key) {
             env.insert(key.to_string(), value);
         }
@@ -75,7 +82,13 @@ fn live_config() -> Option<Config> {
     if !env.contains_key("WF_IM_HOST") {
         return None;
     }
-    Config::load_from(None, &env).ok()
+    let cfg = Config::load_from(None, &env).ok()?;
+    // WF-CUSTOM: T30 live 用例按配置接通 AES key 长度（默认 16；窗口脚本注入 32） [T30]
+    if let Err(err) = aes::set_key_len(cfg.aes_key_len) {
+        eprintln!("跳过 live：AES key_len 非法（{err}）");
+        return None;
+    }
+    Some(cfg)
 }
 
 /// 真机 CONNECT 冒烟：登录 -> CONNECT -> CONNACK 0 -> 打印 msg_head/server_time（脱敏）。

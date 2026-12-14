@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wf_tauri_chat_lib::config::Config;
+use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::im::auth::login_pwd;
 use wf_tauri_chat_lib::im::clock::SystemClock;
 use wf_tauri_chat_lib::im::engine::{EngineConfig, ImEngine};
@@ -501,6 +502,11 @@ async fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
+    // WF-CUSTOM: T30 AES key 长度开关接通 crypto::aes（默认 16；32 需与服务端 use_aes256 同步） [T30]
+    if let Err(err) = aes::set_key_len(cfg.aes_key_len) {
+        eprintln!("配置错误: {err}");
+        return ExitCode::from(EXIT_USAGE);
+    }
     let Some(cred) = load_cred() else {
         eprintln!("未提供凭据：请设置 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
         return ExitCode::from(EXIT_AUTH);

@@ -104,6 +104,10 @@ impl AppState {
             eprintln!("config load failed: {err}");
             Config::default()
         });
+        // WF-CUSTOM: T30 AES key 长度开关接通 crypto::aes（默认 16；32 需与服务端 use_aes256 同步） [T30]
+        if let Err(err) = crate::crypto::aes::set_key_len(cfg.aes_key_len) {
+            eprintln!("aes key_len init failed: {err}");
+        }
         let data_dir = Db::data_dir().unwrap_or_else(|| PathBuf::from("."));
         let path = data_dir.join(DB_FILE_NAME);
         // WF-CUSTOM: G-4 降级不再静默——记录 degraded 标志 + 启动期 log/error（setup 阶段 emit） [2026-12]

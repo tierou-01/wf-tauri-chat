@@ -85,6 +85,11 @@ path = "tests/contract/config.rs"
 name = "contract_aes"
 path = "tests/contract/aes.rs"
 
+# WF-CUSTOM: T30 AES-256 离线黄金向量（openssl + python3 cryptography 双实现对照） [T30]
+[[test]]
+name = "contract_aes256_golden"
+path = "tests/contract/aes256_golden.rs"
+
 # WF-CUSTOM: T3/T4 契约用例注册 [M1-A2]
 [[test]]
 name = "contract_pb"
@@ -241,6 +246,12 @@ path = "tests/contract/h2_debounce.rs"
 [[test]]
 name = "h2_independent"
 path = "tests/contract/h2_independent.rs"
+
+# WF-CUSTOM: Batch I tester 独立验证补充用例（6 方向：keyLen 矩阵/全局 KEY_LEN 隔离/AES-256
+# 向量边界/mock 回环 ROFL+CONNACK/T29 回归面/子进程编排三向控制） [2026-12]
+[[test]]
+name = "contract_i_independent"
+path = "tests/contract/i_independent.rs"
 
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]

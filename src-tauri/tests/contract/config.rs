@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tempfile::tempdir;
-use wf_tauri_chat_lib::config::{Config, ConfigError};
+use wf_tauri_chat_lib::config::{Config, ConfigError, AES_KEY_LEN_128, AES_KEY_LEN_256};
 
 fn write_config(dir: &Path, body: &str, mode: u32) -> PathBuf {
     let path = dir.join("config.json");
@@ -155,4 +155,49 @@ fn invalid_env_number_rejected() {
     let path = write_config(dir.path(), r#"{"platform":5}"#, 0o600);
     let err = Config::load_from(Some(&path), &HashMap::new()).expect_err("非法平台应被拒绝");
     assert!(matches!(err, ConfigError::InvalidPlatform(5)));
+}
+
+/// WF-CUSTOM: T30 AES key 长度开关——默认 16（AES-128），env/config 只接受 16/32 [T30]
+#[test]
+fn aes_key_len_default_is_16() {
+    let cfg = Config::load_from(None, &HashMap::new()).expect("默认配置应通过自检");
+    assert_eq!(cfg.aes_key_len, AES_KEY_LEN_128);
+    assert_eq!(cfg.aes_key_len, 16);
+}
+
+/// WF-CUSTOM: T30 WF_AES_KEY_LEN=32 覆盖默认；非法值 fail-fast（InvalidEnvNumber） [T30]
+#[test]
+fn aes_key_len_env_switch_and_fail_fast() {
+    let cfg = Config::load_from(None, &env(&[("WF_AES_KEY_LEN", "32")]))
+        .expect("WF_AES_KEY_LEN=32 应通过");
+    assert_eq!(cfg.aes_key_len, AES_KEY_LEN_256);
+
+    for bad in ["24", "0", "128", "abc", "-1"] {
+        let err = Config::load_from(None, &env(&[("WF_AES_KEY_LEN", bad)]))
+            .expect_err("非法 WF_AES_KEY_LEN 应被拒绝");
+        assert!(
+            matches!(err, ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" }),
+            "{bad} 应走 InvalidEnvNumber(WF_AES_KEY_LEN)"
+        );
+    }
+}
+
+/// WF-CUSTOM: T30 config.json 字段 aesKeyLen 只接受 16/32；env 优先级高于文件 [T30]
+#[test]
+fn aes_key_len_file_and_env_precedence() {
+    let dir = tempdir().expect("tempdir");
+    let path = write_config(dir.path(), r#"{"aesKeyLen":32}"#, 0o600);
+    let cfg = Config::load_from(Some(&path), &HashMap::new()).expect("aesKeyLen=32 应通过");
+    assert_eq!(cfg.aes_key_len, AES_KEY_LEN_256);
+
+    let cfg = Config::load_from(
+        Some(&path),
+        &env(&[("WF_AES_KEY_LEN", "16")]),
+    )
+    .expect("env 覆盖文件应通过");
+    assert_eq!(cfg.aes_key_len, AES_KEY_LEN_128);
+
+    let bad = write_config(dir.path(), r#"{"aesKeyLen":24}"#, 0o600);
+    let err = Config::load_from(Some(&bad), &HashMap::new()).expect_err("aesKeyLen=24 应被拒绝");
+    assert!(matches!(err, ConfigError::InvalidEnvNumber { key: "aesKeyLen" }));
 }

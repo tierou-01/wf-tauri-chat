@@ -112,6 +112,38 @@ jobs:
             echo "grep 扫描失败（exit $ret），fail-closed 拒绝"
             exit 1
           fi
+      # WF-CUSTOM: T29 DEF-G-08 secret-scan 扩展——Transport/Protocol reason 构造点脱敏规则
+      # + 长 hex 串（>=64）疑似密钥扫描（排除 fixtures 合成密文与协议常量 DEFAULT_KEY_HEX） [T29]
+      - name: DEF-G-08 secret-scan extension (reason redaction + long hex)
+        run: |
+          set +e
+          # 1) Transport/Protocol reason 构造点不得直接拼接 token/password/secret 变量
+          #    （错误文案只允许类别/状态码/长度等非机密信息）
+          grep -RInE --include='*.rs' \
+            -e 'ImError::(Transport|Protocol)\(format!\([^)]*\{[^}]*(token|password|secret|db_secret|str_token)' \
+            src-tauri/src
+          ret=$?
+          if [ "$ret" -eq 0 ]; then
+            echo "命中 Transport/Protocol reason 未脱敏构造点，拒绝"
+            exit 1
+          elif [ "$ret" -ne 1 ]; then
+            echo "reason 扫描失败（exit $ret），fail-closed 拒绝"
+            exit 1
+          fi
+          echo "Transport/Protocol reason redaction: clean"
+
+          # 2) 长 hex 串（>=64）疑似密钥；fixtures 为合成密文（已由 gen-golden scanSecrets 覆盖），
+          #    DEFAULT_KEY_HEX 是协议常量（非机密），二者排除
+          hits=$(grep -RInE --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules \
+            --exclude-dir=fixtures \
+            -e '[0-9a-fA-F]{64,}' \
+            src-tauri/src scripts .github | grep -vE 'DEFAULT_KEY_HEX|001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f' || true)
+          if [ -n "$hits" ]; then
+            echo "命中疑似长 hex 密钥串，拒绝："
+            echo "$hits"
+            exit 1
+          fi
+          echo "long hex secret patterns: clean"
       - name: gen-golden scanSecrets + idempotency (--check)
         run: node scripts/gen-golden.mjs --check
 

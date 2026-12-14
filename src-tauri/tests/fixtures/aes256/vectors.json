@@ -1,0 +1,174 @@
+{
+  "generated_at": "2026-12-14T11:42:50.800921Z",
+  "fixed_hour": 60000,
+  "hour_epoch_secs": 1514736000,
+  "default_key_hex": "001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f",
+  "generators": {
+    "openssl": "OpenSSL 3.5.8 25 Aug 2026 (Library: OpenSSL 3.5.8 25 Aug 2026)",
+    "python_cryptography": "51.0.1"
+  },
+  "vectors": [
+    {
+      "id": "v16_default_empty",
+      "key_len": 16,
+      "user_key": "",
+      "plaintext": "",
+      "plaintext_hex": "",
+      "cipher_hex_openssl": "10c17bb20b2c30e2e252cb02da2f7183",
+      "cipher_hex_python": "10c17bb20b2c30e2e252cb02da2f7183"
+    },
+    {
+      "id": "v16_default_hello",
+      "key_len": 16,
+      "user_key": "",
+      "plaintext": "hello-wf",
+      "plaintext_hex": "68656c6c6f2d7766",
+      "cipher_hex_openssl": "384ea6def39b010bb8bc74f5566f7412",
+      "cipher_hex_python": "384ea6def39b010bb8bc74f5566f7412"
+    },
+    {
+      "id": "v16_synth_pad16",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789ab",
+      "plaintext_hex": "303132333435363738396162",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb100497f9ac2949cd495c0fd43d3f1a3cbbde",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb100497f9ac2949cd495c0fd43d3f1a3cbbde"
+    },
+    {
+      "id": "v16_synth_pad15",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789abc",
+      "plaintext_hex": "30313233343536373839616263",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb10042ba6416113bd8b05b78621f0f309c51b",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb10042ba6416113bd8b05b78621f0f309c51b"
+    },
+    {
+      "id": "v16_synth_pad13",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789abcde",
+      "plaintext_hex": "303132333435363738396162636465",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb1004e45a526d5fc686c4d5f1e58b4a64acf9",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb1004e45a526d5fc686c4d5f1e58b4a64acf9"
+    },
+    {
+      "id": "v16_synth_pad12",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789abcdef",
+      "plaintext_hex": "30313233343536373839616263646566",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb100481952629f0dbf7be5c20ad28bdd09380",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb100481952629f0dbf7be5c20ad28bdd09380"
+    },
+    {
+      "id": "v16_synth_pad11",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789abcdefg",
+      "plaintext_hex": "3031323334353637383961626364656667",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb10044566e894173d265b9366a6217be6cb7c",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb10044566e894173d265b9366a6217be6cb7c"
+    },
+    {
+      "id": "v16_synth_pad1",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "0123456789abcdefghijklmnopqrstu",
+      "plaintext_hex": "303132333435363738396162636465666768696a6b6c6d6e6f707172737475",
+      "cipher_hex_openssl": "d1ac4d5261c562b246a0542790cb10045e8292aef1456b9b46e9df33b42109cc3adeb58c848e6aede43bbfd644e06f18",
+      "cipher_hex_python": "d1ac4d5261c562b246a0542790cb10045e8292aef1456b9b46e9df33b42109cc3adeb58c848e6aede43bbfd644e06f18"
+    },
+    {
+      "id": "v16_synth_cjk",
+      "key_len": 16,
+      "user_key": "SYNTH-key-16-001",
+      "plaintext": "野火IM 协议底座",
+      "plaintext_hex": "e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa7",
+      "cipher_hex_openssl": "d3b3c2cd20bcd52fb9df57fea253e567172ad5af1c4df84f9b1af6cfe7c1e8e0",
+      "cipher_hex_python": "d3b3c2cd20bcd52fb9df57fea253e567172ad5af1c4df84f9b1af6cfe7c1e8e0"
+    },
+    {
+      "id": "v32_default_empty",
+      "key_len": 32,
+      "user_key": "",
+      "plaintext": "",
+      "plaintext_hex": "",
+      "cipher_hex_openssl": "6f31c9222d5e8b1df2eb9a2a896f8a4b",
+      "cipher_hex_python": "6f31c9222d5e8b1df2eb9a2a896f8a4b"
+    },
+    {
+      "id": "v32_default_hello",
+      "key_len": 32,
+      "user_key": "",
+      "plaintext": "hello-wf",
+      "plaintext_hex": "68656c6c6f2d7766",
+      "cipher_hex_openssl": "7e2d2f10333a81ec2af7a9117e66e8e1",
+      "cipher_hex_python": "7e2d2f10333a81ec2af7a9117e66e8e1"
+    },
+    {
+      "id": "v32_synth_pad16",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789ab",
+      "plaintext_hex": "303132333435363738396162",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d935610dc56d778870537b69e04ccd9b3b26852",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d935610dc56d778870537b69e04ccd9b3b26852"
+    },
+    {
+      "id": "v32_synth_pad15",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789abc",
+      "plaintext_hex": "30313233343536373839616263",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d935610a007f8e1982927a047f1929eb53c4204",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d935610a007f8e1982927a047f1929eb53c4204"
+    },
+    {
+      "id": "v32_synth_pad13",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789abcde",
+      "plaintext_hex": "303132333435363738396162636465",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d9356104ea4e20a9e7a1611ea0fb0af5810bd47",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d9356104ea4e20a9e7a1611ea0fb0af5810bd47"
+    },
+    {
+      "id": "v32_synth_pad12",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789abcdef",
+      "plaintext_hex": "30313233343536373839616263646566",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d935610aa353637b3c8ed12afa570d5741a755f",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d935610aa353637b3c8ed12afa570d5741a755f"
+    },
+    {
+      "id": "v32_synth_pad11",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789abcdefg",
+      "plaintext_hex": "3031323334353637383961626364656667",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d93561009baa15d5797c3865140789ea4c6c1c2",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d93561009baa15d5797c3865140789ea4c6c1c2"
+    },
+    {
+      "id": "v32_synth_pad1",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "0123456789abcdefghijklmnopqrstu",
+      "plaintext_hex": "303132333435363738396162636465666768696a6b6c6d6e6f707172737475",
+      "cipher_hex_openssl": "34331088502a5cbdf861402a2d9356102f83cc8eb7111b6ad067499e3140d6e0f35397ef098d93585fee70b4996df45b",
+      "cipher_hex_python": "34331088502a5cbdf861402a2d9356102f83cc8eb7111b6ad067499e3140d6e0f35397ef098d93585fee70b4996df45b"
+    },
+    {
+      "id": "v32_synth_cjk",
+      "key_len": 32,
+      "user_key": "SYNTH-key-32-abcdefghijklmnopqrstu",
+      "plaintext": "野火IM 协议底座",
+      "plaintext_hex": "e9878ee781ab494d20e58d8fe8aeaee5ba95e5baa7",
+      "cipher_hex_openssl": "2b0f73613f06fb5d0ebe65e0ab1182c334dbf3aa215c2980ef193904cc34815f",
+      "cipher_hex_python": "2b0f73613f06fb5d0ebe65e0ab1182c334dbf3aa215c2980ef193904cc34815f"
+    }
+  ]
+}

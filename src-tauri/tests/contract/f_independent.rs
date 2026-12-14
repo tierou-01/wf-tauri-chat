@@ -913,6 +913,7 @@ async fn f5_login_token_window_boundary() {
             im_port: 1883,
             platform: PLATFORM_LINUX,
             client_id_prefix: "wftauri".to_string(),
+            aes_key_len: 16,
         };
         let cred = Cred::new("SYNTH-mobile", "SYNTH-password", "SYNTH-client");
         let result = login_pwd_at(&cfg, &cred, now_hour).await;

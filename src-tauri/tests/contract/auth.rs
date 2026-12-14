@@ -24,6 +24,7 @@ fn test_config(app_server: String) -> Config {
         im_port: 1883,
         platform: PLATFORM_LINUX,
         client_id_prefix: "wftauri".to_string(),
+        aes_key_len: 16,
     }
 }
 
