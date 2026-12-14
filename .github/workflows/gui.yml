@@ -1,0 +1,90 @@
+# WF-CUSTOM: wf-tauri-chat M3-T28 gui feature CI（gui 构建 + IPC 契约 + feature-gate + 三配置测试） [2026-12]
+# 说明：CI runner 的 gstreamer/webkit 版本对齐（新），gui 测试无需本机 LD_PRELOAD 垫片。
+# 本机无 runner/remote，不要求可运行；YAML 语法必须有效。
+name: gui
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gui-build:
+    name: gui-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install webkit/gtk system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev libnotify-dev gstreamer1.0-dev
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: setup rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: npm ci
+        run: npm ci
+      - name: cargo build --features gui
+        working-directory: src-tauri
+        run: cargo build --features gui
+      - name: cargo test --features gui
+        working-directory: src-tauri
+        run: cargo test --features gui
+
+  ipc-contract:
+    name: ipc-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: npm ci
+        run: npm ci
+      - name: node scripts/check-ipc.mjs
+        run: node scripts/check-ipc.mjs
+
+  feature-gate:
+    name: feature-gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: default 特性不链 webkit/tauri（0 命中）
+        working-directory: src-tauri
+        run: |
+          # WF-CUSTOM: feature 门控断言——default 构建图不得出现 webkit/tauri（gui 才启用） [2026-12]
+          cargo tree -e features > /tmp/tree-default.txt
+          hits=$(grep -c -E 'webkit|tauri v[0-9]' /tmp/tree-default.txt || true)
+          echo "feature-gate hits=$hits"
+          if [ "$hits" -ne 0 ]; then
+            echo "default 特性链出现 webkit/tauri，门控失败"
+            exit 1
+          fi
+
+  tests:
+    name: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: cargo test (default)
+        working-directory: src-tauri
+        run: cargo test
+      - name: cargo test --no-default-features
+        working-directory: src-tauri
+        run: cargo test --no-default-features

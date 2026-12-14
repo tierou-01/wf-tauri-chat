@@ -114,3 +114,40 @@ jobs:
           fi
       - name: gen-golden scanSecrets + idempotency (--check)
         run: node scripts/gen-golden.mjs --check
+
+  # WF-CUSTOM: M3-T27/T28 Linux deb+rpm bundle job（与 T27 工具链一致：npm @tauri-apps/cli） [2026-12]
+  bundle:
+    name: bundle (deb + rpm)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install webkit/gtk system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev libnotify-dev gstreamer1.0-dev
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: setup rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - name: npm ci
+        run: npm ci
+      - name: tauri build --bundles deb rpm
+        run: npx tauri build --features gui --bundles deb rpm
+      - name: upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wf-tauri-chat-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+      - name: upload rpm artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wf-tauri-chat-rpm
+          path: src-tauri/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
