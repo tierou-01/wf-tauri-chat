@@ -218,6 +218,10 @@ pub async fn list_messages(
 }
 
 /// mark_read：未读清零 + read_seq 只前进不回退（打开会话时调用）。
+///
+/// WF-CUSTOM: DEF-G-07 IPC 层会话存在性校验——ghost 会话 Ok no-op 且**不写 active_conv**
+/// （原实现直接转调 store::mark_read，后者无条件 set_active，会把 active_conv 指向不存在的
+/// 会话键）。M2 store 层 mark_read 语义不变：真实会话仍清 unread + 置 active [2026-12]
 pub async fn mark_read(
     db: &Db,
     conv_type: i32,
@@ -228,7 +232,15 @@ pub async fn mark_read(
     let seq = read_seq
         .parse::<i64>()
         .map_err(|_| IpcError::new("protocol", "readSeq 非法".to_string()))?;
-    ConversationStore::mark_read(db, ConvKey::new(conv_type, target, line), seq)
+    let key = ConvKey::new(conv_type, target, line);
+    let exists = ConversationStore::get(db, key.clone())
+        .await
+        .map_err(|err| IpcError::from_store_error(&err))?;
+    if exists.is_none() {
+        // ghost 会话：Ok no-op，不写 active_conv（不凭空创建会话行）
+        return Ok(());
+    }
+    ConversationStore::mark_read(db, key, seq)
         .await
         .map_err(|err| IpcError::from_store_error(&err))
 }

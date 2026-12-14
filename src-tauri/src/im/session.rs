@@ -4,6 +4,7 @@
 //   - PUBACK 尾包 = [errorCode 1B][AES(data, secret)]，仅 GETTOKEN 用内置默认 key；
 //   - CONNACK 尾包 = ConnectAckPayload（protobuf，全 optional）。
 // Batch C（pull_messages/send_text/push）在 pull.rs/send.rs/push.rs 以 impl 扩展。
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 
@@ -44,6 +45,8 @@ pub struct ImSession {
     store: StdMutex<Option<Arc<Db>>>,
     /// WF-CUSTOM: FIND-1 时钟注入（AES hour/超时判定可注入；生产 SystemClock，测试 FixedClock） [M2-T17]
     clock: Arc<dyn Clock>,
+    /// WF-CUSTOM: F-05 分发器启动标记（PushDispatcher::new 置位；restore_read_head 的 debug_assert 依据） [2026-12]
+    pull_worker_active: AtomicBool,
 }
 
 impl ImSession {
@@ -83,6 +86,7 @@ impl ImSession {
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
             store: StdMutex::new(None),
             clock: Arc::new(SystemClock),
+            pull_worker_active: AtomicBool::new(false),
         })
     }
 
@@ -111,6 +115,7 @@ impl ImSession {
             seen: StdMutex::new(SeenLru::new(SEEN_LRU_CAPACITY)),
             store: StdMutex::new(None),
             clock: Arc::new(SystemClock),
+            pull_worker_active: AtomicBool::new(false),
         }
     }
 
@@ -248,7 +253,16 @@ impl ImSession {
     /// CONNACK msg_head 是「最新消息 id」，直接用它会让离线消息被跳过；重启后应以库值
     /// （上次已拉取位置）为起点。仅 headless ingest 显式调用，M1 重连路径仍走 attach_store
     /// 的「只前进不回退」语义 [M2-T18]
+    ///
+    /// WF-CUSTOM: F-05 强约束——**禁止 pull worker / 分发器运行中调用**。分发器运行期
+    /// pull worker 会并发 advance_read_head，本方法直接改写游标会与拉取推进竞争（游标回退/
+    /// 跳拉）；本方法只允许在「未启动分发器」的启动期（headless ingest）调用。debug 构建
+    /// 由 debug_assert 拦截，release 构建由调用方契约保证 [2026-12]
     pub fn restore_read_head(&self, stored: u64) {
+        debug_assert!(
+            !self.pull_worker_active.load(Ordering::SeqCst),
+            "restore_read_head 禁止在 pull worker 运行中调用（F-05）"
+        );
         if stored == 0 {
             return;
         }
@@ -257,6 +271,12 @@ impl ImSession {
             Err(poisoned) => poisoned.into_inner(),
         };
         guard.read_head = stored;
+    }
+
+    /// WF-CUSTOM: F-05 分发器启动标记（PushDispatcher::new 调用；restore_read_head 的
+    /// debug_assert 依据）。置位后本会话进入「pull worker 运行期」，禁止再恢复游标 [2026-12]
+    pub(crate) fn mark_pull_worker_active(&self) {
+        self.pull_worker_active.store(true, Ordering::SeqCst);
     }
 
     /// WF-CUSTOM: M2-T11 把当前 read_head 写回 meta（pull 推进后调用；未接线时 no-op） [M2-T11]

@@ -107,6 +107,11 @@ async fn b2_batch_insert_single_transaction() {
     for conversation in 0..B2_CONVERSATIONS {
         let target = format!("bench-b2-{conversation}");
         for index in 0..B2_PER_CONVERSATION {
+            // WF-CUSTOM: Batch F S5 列清单锚点——本 INSERT 手写列序必须与 migrations/0001_init.sql
+            // 的 messages 列序一致（message_id, conv_type, target, line, from_user, to_user,
+            // content_type, searchable, push_content, raw_content, persist_flag, server_ts,
+            // local_ts, status, error_code, is_from_self, gap_before）；schema 演进（新增 migration）
+            // 时同步本清单，否则基准读数失真 [2026-12]
             sqlx::query(
                 "INSERT INTO messages (message_id, conv_type, target, line, from_user, to_user, \
                  content_type, searchable, push_content, persist_flag, server_ts, local_ts, \

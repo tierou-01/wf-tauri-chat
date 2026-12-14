@@ -382,6 +382,18 @@ async fn f1_mark_failed_then_attach_ack_clears_error_code() {
     assert!(OutboxStore::pending(&db).await.expect("pending").is_empty());
 }
 
+/// S3：attach_ack 单事务原子——不存在的 seq 返回 NotFound（存在性校验与回填同事务）。
+#[tokio::test]
+async fn f1_attach_ack_missing_seq_not_found() {
+    let db = Db::open_in_memory().await.expect("open");
+    let result = OutboxStore::attach_ack(&db, 999_999, 1, 1000).await;
+    assert!(
+        matches!(result, Err(StoreError::NotFound)),
+        "不存在的 seq attach_ack 应 NotFound: {result:?}"
+    );
+    assert_eq!(count_messages(&db).await, 0, "不得凭空创建行");
+}
+
 /// pending 排序稳定性：只含 status∈{0,2}、按 seq 升序、多次调用结果一致。
 #[tokio::test]
 async fn f1_pending_sorted_by_seq_stable() {
@@ -634,6 +646,90 @@ async fn f3_chatroom_and_mgs_route_to_correct_slots() {
         "本用例不应出现 type=0（槽类型不被默认值覆盖）: {types:?}"
     );
     handle.abort();
+}
+
+/// F-03：Normal 槽同批 MN(type=0)+MN(type=1) -> 两类各拉一次、互不覆盖（pending 位图）。
+#[tokio::test]
+async fn f3_normal_slot_bitmap_type0_and_type1_both_pulled() {
+    let secret = SECRET;
+    let response = PullMessageResult {
+        messages: Vec::new(),
+        current: 0,
+        head: 0,
+    }
+    .encode();
+    let broker = MockBroker::start(BrokerConfig {
+        puback_extra_by_topic: [("MP".to_string(), puback_data(secret, &response))]
+            .into_iter()
+            .collect(),
+        ..BrokerConfig::default()
+    })
+    .await;
+    let session = make_session(&broker).await;
+    let events = session.take_events().await;
+    let (dispatcher, _rx) = PushDispatcher::new(session.clone(), events);
+    let handle = tokio::spawn(dispatcher.run());
+
+    // 同批注入 type=0 + type=1（未等首个 MP，确保位图共存）
+    broker.publish("MN", &notify(0));
+    broker.publish("MN", &notify(1));
+
+    let both = wait_until(
+        || {
+            let types = mp_request_types(&broker, secret);
+            types.contains(&0) && types.contains(&1)
+        },
+        Duration::from_secs(3),
+    )
+    .await;
+    assert!(
+        both,
+        "同批 type=0+type=1 应两类各拉一次: {:?}",
+        mp_request_types(&broker, secret)
+    );
+    let types = mp_request_types(&broker, secret);
+    let normal = types.iter().filter(|kind| **kind == 0).count();
+    let chatroom = types.iter().filter(|kind| **kind == 1).count();
+    assert!(
+        (1..=2).contains(&normal),
+        "Normal 应拉 1..=2 次（实际 {normal}）"
+    );
+    assert!(
+        (1..=2).contains(&chatroom),
+        "ChatRoom 应拉 1..=2 次（实际 {chatroom}）"
+    );
+    assert!(
+        types.iter().all(|kind| *kind == 0 || *kind == 1),
+        "MP type 不得串扰: {types:?}"
+    );
+    handle.abort();
+}
+
+/// F-05：restore_read_head 仅允许在未启动分发器时调用（启动期恢复游标）。
+#[tokio::test]
+async fn f5_restore_read_head_allowed_before_dispatcher() {
+    let session = engine_session();
+    session.restore_read_head(42);
+    assert_eq!(session.read_head(), 42, "启动期恢复游标应生效");
+    session.restore_read_head(0);
+    assert_eq!(session.read_head(), 42, "stored=0 为 no-op，游标保持");
+}
+
+/// F-05：分发器运行期调用 restore_read_head 应被 debug_assert 拦截（debug 构建）。
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn f5_restore_read_head_rejected_while_dispatcher_running() {
+    let broker = MockBroker::start(BrokerConfig::default()).await;
+    let session = make_session(&broker).await;
+    let events = session.take_events().await;
+    let (_dispatcher, _rx) = PushDispatcher::new(session.clone(), events);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.restore_read_head(7);
+    }));
+    assert!(
+        result.is_err(),
+        "分发器运行期 restore_read_head 应被 debug_assert 拦截（F-05）"
+    );
 }
 
 // ---------------------------------------------------------------------------

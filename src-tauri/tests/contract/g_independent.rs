@@ -880,10 +880,11 @@ async fn g_ipc_mark_read_nonexistent_conv_is_ok_noop() {
             .is_none(),
         "不得凭空创建会话行"
     );
+    // WF-CUSTOM: DEF-G-07 修复后断言翻转——ghost 会话 Ok no-op 且不写 active_conv [2026-12]
     assert_eq!(
         ConversationStore::active(&db).await.expect("active"),
-        Some(ConvKey::new(0, "ghost", 0)),
-        "固化现状：active_conv 被隐式指向幽灵会话键（无存在性校验）"
+        None,
+        "DEF-G-07：ghost 会话 mark_read 不得写 active_conv"
     );
 }
 
@@ -1076,6 +1077,7 @@ mod gui_gate {
     use wf_tauri_chat_lib::ipc::tauri::{
         AppState, AppStateDto, COMMANDS, ExportReply, LoginReplyDto, ProfileDto,
     };
+    use wf_tauri_chat_lib::platform::stub::StubPlatform;
     use wf_tauri_chat_lib::store::db::Db;
 
     use super::assert_no_credential_keys;
@@ -1112,8 +1114,10 @@ mod gui_gate {
             db: Arc::new(Db::open_in_memory().await.expect("open")),
             session: StdMutex::new(None),
             engine: AsyncMutex::new(None),
+            engine_core: StdMutex::new(None),
             pump: AsyncMutex::new(None),
             cfg: Arc::new(Config::default()),
+            platform: Arc::new(StubPlatform::new(std::env::temp_dir())),
             cred: StdMutex::new(None),
             self_user: StdMutex::new(Some("SYNTH-user".to_string())),
             data_dir,
@@ -1134,6 +1138,31 @@ mod gui_gate {
             Some("SYNTH-user")
         );
         assert!(state.cred.lock().unwrap().is_none(), "默认无凭据");
+    }
+
+    /// G-S1（Batch H）：EngineHandle::engine() 返回运行中引擎（refresh_profile 复用同一实例，
+    /// 消除临时 ImEngine::new 双写缓存/TTL 失效）。
+    #[tokio::test]
+    async fn g_gui_engine_handle_exposes_running_engine() {
+        let state = test_state(std::env::temp_dir()).await;
+        let session = super::session();
+        let engine = ImEngine::new(
+            Arc::clone(&session),
+            state.db.clone(),
+            EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(0))),
+        );
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let _keep_tx = tx;
+        let handle = engine.spawn(rx);
+        let core = handle.engine();
+        assert!(
+            Arc::ptr_eq(core.session(), &session),
+            "句柄应暴露运行中引擎（同一 session）"
+        );
+        assert!(
+            Arc::ptr_eq(&core, &handle.engine()),
+            "engine() 应返回同一 Arc（非临时新建）"
+        );
     }
 
     /// G-GUI-03 AppState 锁组合并发冒烟：session(StdMutex)/engine/pump(AsyncMutex)

@@ -5,7 +5,7 @@ use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
 use crate::store::db::Db;
-use crate::store::error::StoreError;
+use crate::store::error::{StoreError, StoreErrorKind};
 use crate::store::message::{MessageStore, MsgStatus, StoredMessage};
 
 /// 发送队列条目（messages 行 + outbox.retry_count）。
@@ -67,27 +67,76 @@ impl OutboxStore {
         Ok(seq)
     }
 
-    /// ack 回填：status=1、message_id/server_ts 写入；同 id 已有行（MP 先到）时删除占位行（R3）。
+    /// ack 回填：status=1、message_id/server_ts 写入、error_code 清除；同 id 已有行（MP 先到）
+    /// 时删除占位行（R3）。
+    ///
+    /// WF-CUSTOM: Batch F S3——error_code 清除并入同一事务（原 mark_status + 独立 UPDATE 两段
+    /// 非原子：两段之间崩溃会留下 status=Sent 但 error_code 残留的中间态）。本方法在 outbox.rs
+    /// 写域内自持单事务完成「存在性校验 -> 同 id 冲突合并 -> 回填 + 清 error_code」，语义与
+    /// MessageStore::mark_status 完全一致（message.rs 为冻结写域外，故在此复刻） [2026-12]
     pub async fn attach_ack(
         db: &Db,
         seq: i64,
         message_id: u64,
         server_ts: i64,
     ) -> Result<(), StoreError> {
-        MessageStore::mark_status(
-            db,
-            seq,
-            MsgStatus::Sent,
-            Some(message_id),
-            Some(server_ts),
-        )
-        .await?;
-        // WF-CUSTOM: 成功回填后清掉上次失败留下的 error_code（resend 成功路径） [M2-T16]
-        sqlx::query("UPDATE messages SET error_code = NULL WHERE seq = ?")
+        let mut tx = db.pool().begin().await?;
+        let exists = sqlx::query("SELECT seq FROM messages WHERE seq = ?")
             .bind(seq)
-            .execute(db.pool())
+            .fetch_optional(&mut *tx)
             .await?;
-        Ok(())
+        if exists.is_none() {
+            return Err(StoreError::NotFound);
+        }
+        // WF-CUSTOM: 幂等权威在 DB UNIQUE——同 id 已有行（MP 先到）时删除占位行，避免二次入库 [M2-T12]
+        let conflict = sqlx::query(
+            "SELECT seq FROM messages WHERE message_id = ? AND seq <> ?",
+        )
+        .bind(message_id as i64)
+        .bind(seq)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if conflict.is_some() {
+            sqlx::query("DELETE FROM messages WHERE seq = ?")
+                .bind(seq)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        let update = sqlx::query(
+            "UPDATE messages SET status = ?, \
+             message_id = COALESCE(?, message_id), \
+             server_ts = COALESCE(?, server_ts), \
+             error_code = NULL WHERE seq = ?",
+        )
+        .bind(MsgStatus::Sent.as_i32())
+        .bind(message_id as i64)
+        .bind(server_ts)
+        .bind(seq)
+        .execute(&mut *tx)
+        .await;
+        match update {
+            Ok(_) => {
+                tx.commit().await?;
+                Ok(())
+            }
+            Err(err) => {
+                let mapped = StoreError::from(err);
+                if mapped == StoreError::Sql(StoreErrorKind::Unique) {
+                    // WF-CUSTOM: check-then-act 竞态——占位行回填与同 id 入库并发时 UPDATE 命中
+                    // UNIQUE；转删除-合并路径（删占位行，权威行保留），消除幽灵行 [M2-T12]
+                    sqlx::query("DELETE FROM messages WHERE seq = ?")
+                        .bind(seq)
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await?;
+                    Ok(())
+                } else {
+                    Err(mapped)
+                }
+            }
+        }
     }
 
     /// 失败标记：status=2 并记 error_code（类别化文案，不含内容明文）。

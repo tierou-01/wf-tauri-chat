@@ -106,11 +106,6 @@ export interface IpcError {
   message: string;
 }
 
-export interface LoginReply {
-  user_id: string;
-  user_name: string;
-}
-
 export interface ConnectReply {
   last_active_time: string;
   server_time: string;

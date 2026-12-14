@@ -25,6 +25,9 @@ use crate::im::push::PushDispatcher;
 use crate::im::session::ImSession;
 use crate::im::state::ConnState;
 use crate::ipc::commands::{self, ConnectReply, IpcError, SendTextArgs, SendTextReply};
+use crate::pb::msgs::Message;
+// WF-CUSTOM: T23 桌面集成 trait 与平台实现（托盘/通知/自启/缓存/诊断） [2026-12]
+use crate::platform::DesktopIntegration;
 use crate::ipc::dto::{
     ConnStateDto, ConversationDto, ConversationRowDto, HistoryPageDto, LogErrorDto,
     MessageContentDto, MsgReceivedDto, ProfileUpdatedDto, StoredMessageDto, UnreadDto,
@@ -67,8 +70,13 @@ pub struct AppState {
     pub db: Arc<Db>,
     pub session: StdMutex<Option<Arc<ImSession>>>,
     pub engine: AsyncMutex<Option<EngineHandle>>,
+    /// WF-CUSTOM: Batch G S1 运行中引擎句柄（refresh_profile 复用同一 coordinator/TTL，
+    /// 避免临时 ImEngine::new 双写缓存） [2026-12]
+    pub engine_core: StdMutex<Option<Arc<ImEngine>>>,
     pub pump: AsyncMutex<Option<JoinHandle<()>>>,
     pub cfg: Arc<Config>,
+    /// WF-CUSTOM: T23 桌面集成（托盘/通知/自启/缓存/诊断；stub 供单测） [2026-12]
+    pub platform: Arc<dyn DesktopIntegration>,
     pub cred: StdMutex<Option<Cred>>,
     pub self_user: StdMutex<Option<String>>,
     pub data_dir: PathBuf,
@@ -134,8 +142,10 @@ impl AppState {
             db,
             session: StdMutex::new(None),
             engine: AsyncMutex::new(None),
+            engine_core: StdMutex::new(None),
             pump: AsyncMutex::new(None),
             cfg: Arc::new(cfg),
+            platform: platform_for_this_os(),
             cred: StdMutex::new(None),
             self_user: StdMutex::new(None),
             data_dir,
@@ -145,17 +155,53 @@ impl AppState {
     }
 }
 
+/// WF-CUSTOM: T23 按目标平台选择桌面集成实现（linux 实装 / windows 编译通过 / 其余 stub） [2026-12]
+fn platform_for_this_os() -> Arc<dyn DesktopIntegration> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(crate::platform::linux::LinuxPlatform::new())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(crate::platform::windows::WindowsPlatform::new())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Arc::new(crate::platform::stub::StubPlatform::new(std::env::temp_dir()))
+    }
+}
+
 /// 构造 Tauri handler：注册 command + plugin + 事件泵（冻结 §3 签名）。
 pub fn build_handler() -> tauri::Builder<tauri::Wry> {
+    // WF-CUSTOM: T23 日志接通——tracing 与 plugin-log 同进程初始化一次（T24 再收敛为单一
+    // subscriber；本批先保证 tracing 事件可见、plugin-log 落文件/stdout） [2026-12]
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
     let state = Arc::new(AppState::new());
     // WF-CUSTOM: G-4/G-6 启动期错误在 setup 阶段 emit log/error（AppHandle 此时才可用） [2026-12]
     let startup_errors = state.startup_errors.clone();
+    let setup_state = Arc::clone(&state);
     tauri::Builder::default()
         .setup(move |app| {
             for message in &startup_errors {
                 let _ = app
                     .handle()
                     .emit(events::LOG_ERROR, LogErrorDto::error(message.clone()));
+            }
+            // WF-CUSTOM: T23 托盘——未读数角标 + 菜单（打开主窗/退出）；失败只记日志不 panic
+            // （R23：托盘可见性依赖桌面环境，失败降级继续运行） [2026-12]
+            let unread = tauri::async_runtime::block_on(async {
+                commands::total_unread(&setup_state.db)
+                    .await
+                    .map(|reply| reply.total)
+                    .unwrap_or(0)
+            });
+            if let Err(err) = setup_state.platform.setup_tray(app.handle(), unread) {
+                log::warn!("platform tray setup failed: {err}");
             }
             Ok(())
         })
@@ -309,6 +355,15 @@ async fn connect(
         EngineConfig::new(self_user, Arc::new(SystemClock)),
     );
     let handle = engine.spawn(rx);
+    // WF-CUSTOM: Batch G S1 取运行中引擎句柄（refresh_profile 复用同一 coordinator/TTL） [2026-12]
+    let engine_core = handle.engine();
+    {
+        let mut guard = state
+            .engine_core
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(engine_core);
+    }
     {
         // WF-CUSTOM: G-1 旧 EngineHandle 被替换时 Drop 会 abort 旧引擎任务（重连幂等） [2026-12]
         let mut guard = state.engine.lock().await;
@@ -340,6 +395,14 @@ async fn disconnect(state: State<'_, Arc<AppState>>) -> Result<(), IpcError> {
         if let Some(mut handle) = guard.take() {
             handle.shutdown().await;
         }
+    }
+    // WF-CUSTOM: Batch G S1 断开时清运行中引擎句柄（refresh_profile 不再可用） [2026-12]
+    {
+        let mut guard = state
+            .engine_core
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
     }
     let session = {
         let mut guard = state
@@ -526,50 +589,64 @@ async fn get_profile(
     Ok(out)
 }
 
-/// refresh_profile：拉取并写资料缓存（DP3 例外：转调 ImEngine::refresh_users/groups）。
+/// refresh_profile：拉取并写资料缓存（DP3 例外：转调运行中 ImEngine::refresh_users/groups）。
+///
+/// WF-CUSTOM: Batch G S1 收口——复用 AppState.engine 运行中句柄的 ImEngine（engine_core），
+/// 消除临时 ImEngine::new 造成的双 ProfileCoordinator/TTL 失效；刷新成功后照发
+/// profile/updated 事件（kind + 实际写缓存的 ids） [2026-12]
 #[tauri::command]
 async fn refresh_profile(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     ids: Vec<String>,
     kind: Option<String>,
 ) -> Result<Vec<ProfileDto>, IpcError> {
-    let session = {
+    let engine = {
         let guard = state
-            .session
+            .engine_core
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.clone()
     };
-    let Some(session) = session else {
+    let Some(engine) = engine else {
         return Err(IpcError::new("network", "未连接"));
     };
-    let self_user = state
-        .self_user
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_default();
-    // WF-CUSTOM: S1 欠账登记——理想处方是复用 AppState.engine 运行中句柄的 ImEngine
-    // （消除临时 ImEngine::new 造成的双 ProfileCoordinator/TTL 失效）。但 ImEngine::spawn(self)
-    // 消费所有权且 EngineHandle 不暴露 refresh_*，需改 im/engine.rs（写域外）约 12 行 +
-    // 本文件约 8 行；本批按任务书登记欠账，不改写域外文件 [2026-12]
-    let engine = ImEngine::new(
-        session,
-        state.db.clone(),
-        EngineConfig::new(self_user, Arc::new(SystemClock)),
-    );
     let kind = kind.unwrap_or_else(|| "user".to_string());
     if kind == "group" {
         let profiles = engine
             .refresh_groups(&ids)
             .await
             .map_err(IpcError::from)?;
+        let refreshed: Vec<String> = profiles
+            .iter()
+            .filter(|profile| !profile.group_id.is_empty())
+            .map(|profile| profile.group_id.clone())
+            .collect();
+        let _ = app.emit(
+            events::PROFILE_UPDATED,
+            ProfileUpdatedDto {
+                kind: "group".to_string(),
+                ids: refreshed,
+            },
+        );
         Ok(profiles.into_iter().map(ProfileDto::from_group).collect())
     } else {
         let profiles = engine
             .refresh_users(&ids)
             .await
             .map_err(IpcError::from)?;
+        let refreshed: Vec<String> = profiles
+            .iter()
+            .filter(|profile| !profile.uid.is_empty())
+            .map(|profile| profile.uid.clone())
+            .collect();
+        let _ = app.emit(
+            events::PROFILE_UPDATED,
+            ProfileUpdatedDto {
+                kind: "user".to_string(),
+                ids: refreshed,
+            },
+        );
         Ok(profiles.into_iter().map(ProfileDto::from_user).collect())
     }
 }
@@ -639,6 +716,11 @@ async fn pump_events(app: AppHandle, state: Arc<AppState>) {
                         pending.insert(key, ConversationRowDto::from(row));
                     }
                     Some(other) => {
+                        // WF-CUSTOM: T23 通知——收到消息且（窗口失焦或会话未打开）且会话非免打扰
+                        // 时实发系统通知（DP4：窗口聚焦且会话 active 时不发） [2026-12]
+                        if let EngineEvent::MessageStored { message, .. } = &other {
+                            notify_if_needed(&app, &state, message).await;
+                        }
                         let self_user = state
                             .self_user
                             .lock()
@@ -656,6 +738,49 @@ async fn pump_events(app: AppHandle, state: Arc<AppState>) {
     }
     for (_, row) in pending.drain() {
         let _ = app.emit(events::CONVERSATION_UPDATED, row);
+    }
+}
+
+/// WF-CUSTOM: T23 通知判定——免打扰会话不发；窗口聚焦且会话 active 时不发；其余实发。
+/// 通知正文取 push_content（服务端推送摘要），不落库、不含 token/secret [2026-12]
+async fn notify_if_needed(app: &AppHandle, state: &Arc<AppState>, message: &Message) {
+    let self_user = state
+        .self_user
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let target = person_peer(
+        message.conversation.r#type,
+        &message.conversation.target,
+        &message.from_user,
+        &self_user,
+    )
+    .to_string();
+    let key = ConvKey::new(message.conversation.r#type, target, message.conversation.line);
+    let row = ConversationStore::get(&state.db, key.clone())
+        .await
+        .ok()
+        .flatten();
+    if row.map(|row| row.mute).unwrap_or(false) {
+        return;
+    }
+    let active = ConversationStore::active(&state.db).await.ok().flatten();
+    let is_active = active.as_ref() == Some(&key);
+    let focused = app
+        .get_webview_window("main")
+        .map(|window| window.is_focused().unwrap_or(false))
+        .unwrap_or(false);
+    if focused && is_active {
+        return;
+    }
+    let body = if message.content.push_content.is_empty() {
+        message.content.searchable_content.clone()
+    } else {
+        message.content.push_content.clone()
+    };
+    if let Err(err) = state.platform.notify(app, "野火IM", &body, false) {
+        log::warn!("platform notify failed: {err}");
     }
 }
 

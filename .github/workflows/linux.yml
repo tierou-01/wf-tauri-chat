@@ -76,6 +76,11 @@ jobs:
           if ! git rev-parse --verify "$base" >/dev/null 2>&1; then
             base="HEAD~1"
           fi
+          # WF-CUSTOM: Batch F S4——仓库历史 <2 提交时 HEAD~1 也不存在，容错跳过（不误红） [2026-12]
+          if ! git rev-parse --verify "$base" >/dev/null 2>&1; then
+            echo "仓库历史不足（<2 提交），跳过迁移 diff 校验"
+            exit 0
+          fi
           git diff --exit-code "$base" -- \
             migrations/0001_init.sql \
             migrations/0002_indexes.sql \

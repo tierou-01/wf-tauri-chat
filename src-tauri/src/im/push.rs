@@ -4,8 +4,10 @@
 //   - MGS/GMN -> PullType::Group；MN.type=2 亦为 Group；
 //   - MS 直投明文 protobuf Message（透传消息 messageId=0，不去重错杀）；
 //   - ROFL -> ConnState::Kicked + Kicked 事件 + 主动断开。
-// WF-CUSTOM: L2 改造——Normal/Group 两个独立单飞槽（各自 pull_again/notify/pending_type），
+// WF-CUSTOM: L2 改造——Normal/Group 两个独立单飞槽（各自 pull_again/notify/pending 位图），
 // 消除混型覆盖：并发 MN(type=0)+MN(type=2) 时两类各自单飞、互不串扰 [M2-T17]
+// WF-CUSTOM: F-03 收口——Normal 槽 pending 改位图（bit0=Normal/bit1=ChatRoom），同批
+// MN(type=0)+MN(type=1) 两类各拉一次、互不覆盖 [2026-12]
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -46,34 +48,36 @@ pub enum PushEvent {
     PullFailed(ImError),
 }
 
-/// 单飞拉取槽：Normal/Group 各自独立（pull_again + notify + pending_type）。
+/// 单飞拉取槽：Normal/Group 各自独立（pending 位图 + pull_again + notify）。
 ///
-/// WF-CUSTOM: 槽内 pending_type 只承载本槽类型（Normal 槽可为 Normal/ChatRoom，Group 槽固定
-/// Group），避免单一 AtomicU8 被混型 notify 覆盖 [M2-T17]
+/// WF-CUSTOM: F-03 槽内 pending 位图（bit0=Normal / bit1=ChatRoom / bit2=Group）——Normal 槽
+/// 同批收到 MN(type=0)+MN(type=1) 时两类各拉一次、互不覆盖（原单值 pending_type 会被后到
+/// 的 type 覆盖，丢一类通知） [2026-12]
 struct PullSlot {
-    pending_type: AtomicU8,
+    pending_bits: AtomicU8,
     pull_again: AtomicBool,
     notify: Notify,
 }
 
 impl PullSlot {
-    /// 以槽默认拉取类型构造。
-    fn new(default_type: PullType) -> Self {
+    /// 构造空位图槽（待拉取类型由 set_type 置位；未置位时不拉取）。
+    fn new(_default_type: PullType) -> Self {
         Self {
-            pending_type: AtomicU8::new(default_type.as_u8()),
+            pending_bits: AtomicU8::new(0),
             pull_again: AtomicBool::new(false),
             notify: Notify::new(),
         }
     }
 
-    /// 记录本槽待拉取类型（MN type=1 ChatRoom 落在 Normal 槽）。
+    /// 记录本槽待拉取类型（置位对应位；同批多类型共存，互不覆盖）。
     fn set_type(&self, pull_type: PullType) {
-        self.pending_type.store(pull_type.as_u8(), Ordering::SeqCst);
+        self.pending_bits
+            .fetch_or(type_bit(pull_type), Ordering::SeqCst);
     }
 
-    /// 当前待拉取类型。
-    fn pull_type(&self) -> PullType {
-        PullType::from_u8(self.pending_type.load(Ordering::SeqCst))
+    /// 取走当前待拉取位图（swap 0：消费后清空，避免重复拉取）。
+    fn take_pending(&self) -> u8 {
+        self.pending_bits.swap(0, Ordering::SeqCst)
     }
 
     /// 请求一次拉取：单飞标志 + Notify 合并并发 notify。
@@ -85,6 +89,30 @@ impl PullSlot {
             self.notify.notify_one();
         }
     }
+}
+
+/// PullType -> 位图位（bit0=Normal / bit1=ChatRoom / bit2=Group）。
+fn type_bit(pull_type: PullType) -> u8 {
+    match pull_type {
+        PullType::Normal => 0b001,
+        PullType::ChatRoom => 0b010,
+        PullType::Group => 0b100,
+    }
+}
+
+/// 位图 -> 待拉取类型序列（固定 bit0/bit1/bit2 顺序，保证确定性）。
+fn bits_to_types(bits: u8) -> Vec<PullType> {
+    let mut types = Vec::new();
+    if bits & 0b001 != 0 {
+        types.push(PullType::Normal);
+    }
+    if bits & 0b010 != 0 {
+        types.push(PullType::ChatRoom);
+    }
+    if bits & 0b100 != 0 {
+        types.push(PullType::Group);
+    }
+    types
 }
 
 /// 推送分发器：消费 MQTT 事件流，双槽单飞拉取并上报消息/状态。
@@ -104,6 +132,9 @@ impl PushDispatcher {
         events: mpsc::UnboundedReceiver<ClientEvent>,
     ) -> (Self, mpsc::UnboundedReceiver<PushEvent>) {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
+        // WF-CUSTOM: F-05 分发器启动标记——restore_read_head 的 debug_assert 依据（运行期禁止
+        // 恢复游标，避免与 pull worker 的 advance_read_head 竞争） [2026-12]
+        session.mark_pull_worker_active();
         let dispatcher = Self {
             session,
             events,
@@ -233,29 +264,51 @@ async fn pull_worker(
         // 当作续拉条件（消除 O3 双 MP） [M1-C1]
         slot.pull_again.store(false, Ordering::SeqCst);
         let mut rounds = 0u32;
+        // WF-CUSTOM: F-03 本批待拉取类型集合——位图取走后合并进 active；续拉轮次沿用 active，
+        // 保证同批 type=0/type=1 各拉一次且不被后续 notify 覆盖 [2026-12]
+        let mut active: Vec<PullType> = Vec::new();
         loop {
-            let pull_type = slot.pull_type();
-            let result = match session.pull_messages(pull_type).await {
-                Ok(result) => result,
-                Err(err) => {
-                    let _ = out_tx.send(PushEvent::PullFailed(err));
-                    break;
+            let bits = slot.take_pending();
+            for pull_type in bits_to_types(bits) {
+                if !active.contains(&pull_type) {
+                    active.push(pull_type);
                 }
-            };
-            for message in result.messages {
-                if message.message_id != 0 && !session.seen_insert(message.message_id) {
-                    continue;
+            }
+            if active.is_empty() {
+                break;
+            }
+            let mut more = false;
+            let mut failed = false;
+            for pull_type in active.clone() {
+                let result = match session.pull_messages(pull_type).await {
+                    Ok(result) => result,
+                    Err(err) => {
+                        let _ = out_tx.send(PushEvent::PullFailed(err));
+                        failed = true;
+                        break;
+                    }
+                };
+                for message in result.messages {
+                    if message.message_id != 0 && !session.seen_insert(message.message_id) {
+                        continue;
+                    }
+                    let _ = out_tx.send(PushEvent::Message(message));
                 }
-                let _ = out_tx.send(PushEvent::Message(message));
+                if result.current < result.head {
+                    more = true;
+                }
             }
             rounds += 1;
             let again = slot.pull_again.swap(false, Ordering::SeqCst);
             if shutdown.load(Ordering::SeqCst) {
                 return;
             }
+            if failed {
+                break;
+            }
             // WF-CUSTOM: pullAgain 语义——期间有新 notify 或响应 current<head 时续拉；
             // MAX_PULL_ROUNDS 防拉取风暴 [M1-C1]
-            if rounds < MAX_PULL_ROUNDS && (again || result.current < result.head) {
+            if rounds < MAX_PULL_ROUNDS && (again || more) {
                 // WF-CUSTOM: `again` 已消费该 notify 的 pullAgain 标志，其 notify_one 留下的
                 // permit 是冗余的；排空它，避免外层多拉一轮（并发 notify 合并 ≤2 MP） [M1-C1]
                 let _ = slot.notify.notified().now_or_never();

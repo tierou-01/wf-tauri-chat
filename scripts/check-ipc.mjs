@@ -151,7 +151,6 @@ const dtoNames = [
   "ProfileCountDto",
   "ProfileUpdatedDto",
   "IpcError",
-  "LoginReply",
   "ConnectReply",
   "SendTextReply",
   "AppStateDto",

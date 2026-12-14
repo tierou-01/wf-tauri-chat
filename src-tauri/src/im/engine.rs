@@ -77,14 +77,23 @@ pub enum EngineEvent {
     StoreFailed(StoreError),
 }
 
-/// 引擎句柄（事件接收端 + 关闭信号）。
+/// 引擎句柄（运行中引擎句柄 + 事件接收端 + 关闭信号）。
+///
+/// WF-CUSTOM: Batch G S1——句柄持有运行中 ImEngine 的 Arc，供 IPC refresh_profile 复用同一
+/// ProfileCoordinator（消除临时 ImEngine::new 造成的双写缓存/TTL 失效） [2026-12]
 pub struct EngineHandle {
+    engine: Arc<ImEngine>,
     task: Option<JoinHandle<()>>,
     shutdown: Arc<Notify>,
     events: mpsc::UnboundedReceiver<EngineEvent>,
 }
 
 impl EngineHandle {
+    /// WF-CUSTOM: Batch G S1 运行中引擎句柄（refresh_profile 复用同一 coordinator/TTL） [2026-12]
+    pub fn engine(&self) -> Arc<ImEngine> {
+        Arc::clone(&self.engine)
+    }
+
     /// 取下一条引擎事件（通道关闭返回 None）。
     pub async fn next_event(&mut self) -> Option<EngineEvent> {
         self.events.recv().await
@@ -149,14 +158,23 @@ impl ImEngine {
     }
 
     /// 启动引擎：消费 PushEvent，产出 EngineEvent。
+    ///
+    /// WF-CUSTOM: Batch G S1——引擎本体包进 Arc，任务与 EngineHandle 共享同一实例；句柄可经
+    /// engine() 取回运行中引擎供 refresh_profile 复用（不再临时 new 一份） [2026-12]
     pub fn spawn(self, mut rx: mpsc::UnboundedReceiver<PushEvent>) -> EngineHandle {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let shutdown = Arc::new(Notify::new());
         let shutdown_for_task = Arc::clone(&shutdown);
+        let engine = Arc::new(self);
+        let engine_for_task = Arc::clone(&engine);
         let task = tokio::spawn(async move {
             // WF-CUSTOM: M2-T11 最小接线——engine 启动时把会话挂到存储（read_head 重启恢复）；
             // 失败时 eprintln 诊断（只报错误类别，不含内容明文/路径敏感信息），不再静默 [M2-T11]
-            if let Err(err) = self.session.attach_store(Arc::clone(&self.db)).await {
+            if let Err(err) = engine_for_task
+                .session
+                .attach_store(Arc::clone(&engine_for_task.db))
+                .await
+            {
                 eprintln!(
                     "engine: attach_store failed (category={})",
                     store_error_category(&err)
@@ -167,7 +185,7 @@ impl ImEngine {
                     _ = shutdown_for_task.notified() => break,
                     event = rx.recv() => {
                         let Some(event) = event else { break };
-                        for out in self.handle(event).await {
+                        for out in engine_for_task.handle(event).await {
                             if event_tx.send(out).is_err() {
                                 break;
                             }
@@ -177,6 +195,7 @@ impl ImEngine {
             }
         });
         EngineHandle {
+            engine,
             task: Some(task),
             shutdown,
             events: event_rx,
