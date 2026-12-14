@@ -326,6 +326,8 @@
 - 注记（E-OBS-1）：`mark_read` 无论 `read_seq` 新旧均清零 unread 并置 active——这是客户端本机
   意图语义（用户打开会话即视为已读），`read_seq` 本身只前进不回退；后续产品如需按 `read_seq`
   门控未读，在 M3 UI 层处理，不在存储层加条件。
+- 注记（E-OBS-1 收口，T26）：UI 门控已落地——仅用户主动打开会话时调用 `mark_read`；后台批量
+  清未读禁止复用 `mark_read`（IPC 层 DEF-G-07 ghost 校验：不存在会话 Ok no-op 且不写 active_conv）。
 - 排序 `top DESC, last_ts DESC, last_seq DESC`（同 ts 用 seq 兜底）；`total_unread == Σ unread`。
 - 置顶/免打扰 M2 仅本地位（`top`/`mute` 列），UP/UG 服务端同步裁剪（E11，V1.1 评估）。
 

@@ -147,3 +147,27 @@ fn now_ms() -> i64 {
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T24 platform::export_diagnostics 实装：基础快照落盘（版本/平台/缓存目录），无敏感词。
+    #[test]
+    fn export_diagnostics_writes_base_snapshot() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let platform = LinuxPlatform::new();
+        let path = platform
+            .export_diagnostics(tmp.path())
+            .expect("export_diagnostics");
+        assert!(path.exists(), "诊断基础快照应落盘");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("version"), "快照应含版本");
+        assert!(text.contains("platform"), "快照应含平台");
+        assert!(text.contains("cache_dir"), "快照应含缓存目录");
+        let lower = text.to_lowercase();
+        for banned in ["token", "password", "secret", "credential"] {
+            assert!(!lower.contains(banned), "快照不得含敏感词 {banned}");
+        }
+    }
+}

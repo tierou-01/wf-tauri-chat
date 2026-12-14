@@ -44,7 +44,9 @@ thiserror = "2"
 tracing = "0.1"
 # WF-CUSTOM: T23 日志接通——关 tracing-log（避免 LogTracer 抢占 log 全局 logger，与 plugin-log
 # 冲突）；只开 fmt/env-filter/std/ansi，tracing 与 plugin-log 各自初始化一次 [2026-12]
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+# WF-CUSTOM: T24 日志统一——tracing 事件经 bridge layer 转投 plugin-log 单一 sink；
+# registry 特性供 tracing_subscriber::registry() 挂 bridge（不再双写 stdout） [2026-12]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi", "registry"] }
 rand = "0.8"
 hex = "0.4"
 dirs = "6"
@@ -59,6 +61,9 @@ httpmock = "0.9"
 proptest = "1"
 tempfile = "3"
 tokio-test = "0.4"
+# WF-CUSTOM: T24 自启门禁——tauri-plugin-autostart 底层即 auto-launch 0.6；用例直接驱动
+# 同一机制（临时 HOME/XDG_CONFIG_HOME 隔离），不依赖 AppHandle [2026-12]
+auto-launch = "0.6"
 
 # WF-CUSTOM: M3-T21 桌面入口显式 required-features，default 构建不产无 GUI 发行物 [M3-T21]
 [[bin]]
@@ -215,6 +220,27 @@ path = "tests/contract/normalize.rs"
 [[test]]
 name = "contract_g_independent"
 path = "tests/contract/g_independent.rs"
+
+# WF-CUSTOM: Batch H-part2 T24 自启开关幂等（临时 HOME/XDG_CONFIG_HOME 隔离；独立进程避免
+# 环境变量污染其他用例） [2026-12]
+[[test]]
+name = "h2_autostart"
+path = "tests/contract/h2_autostart.rs"
+
+# WF-CUSTOM: Batch H-part2 T24 诊断导出包脱敏抽检（H 门禁⑧） [2026-12]
+[[test]]
+name = "h2_diagnostics"
+path = "tests/contract/h2_diagnostics.rs"
+
+# WF-CUSTOM: Batch H-part2 T26 事件 debounce 500 条风暴压测（S5-G 遗留） [2026-12]
+[[test]]
+name = "h2_debounce"
+path = "tests/contract/h2_debounce.rs"
+
+# WF-CUSTOM: Batch H-part2 T26 E-OBS-1 IPC 层防线固化（后台批量清未读禁复用 mark_read） [2026-12]
+[[test]]
+name = "h2_independent"
+path = "tests/contract/h2_independent.rs"
 
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]

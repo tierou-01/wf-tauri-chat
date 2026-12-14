@@ -1124,6 +1124,8 @@ mod gui_gate {
             // G-4：默认非降级、无启动期错误
             degraded: false,
             startup_errors: Vec::new(),
+            // WF-CUSTOM: T24 诊断导出最近错误环形缓冲（默认空） [2026-12]
+            recent_errors: StdMutex::new(std::collections::VecDeque::new()),
         })
     }
 

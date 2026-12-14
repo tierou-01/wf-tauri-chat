@@ -5622,6 +5622,7 @@ name = "wf-tauri-chat"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "auto-launch",
  "base64 0.22.1",
  "bytes",
  "cbc",

@@ -29,6 +29,9 @@ async function toggleAutostart() {
     if (autostart.value) await disable();
     else await enable();
     autostart.value = await isEnabled();
+    // WF-CUSTOM: T24 自启本地态同步——切换后调 app_state 回写 meta desktop_autostart
+    // （不新增 IPC 命令，保持 15 command 冻结快照） [2026-12]
+    await call("app_state");
   } catch (err) {
     error.value = String(err);
   }

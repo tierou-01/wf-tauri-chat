@@ -36,6 +36,10 @@ pub const META_ACTIVE_CONV_LINE: &str = "active_conv_line";
 pub const META_GAP_EVENTS: &str = "gap_events";
 /// meta 键：最近一次空洞事件（conv|message_id）
 pub const META_GAP_LAST: &str = "gap_last";
+/// WF-CUSTOM: T24 自启开关本地态（"1"/"0"；Settings 切换后由 app_state 同步） [2026-12]
+pub const META_DESKTOP_AUTOSTART: &str = "desktop_autostart";
+/// WF-CUSTOM: T24 最近一次诊断导出（"path|timestamp_ms"） [2026-12]
+pub const META_DIAGNOSTICS_LAST_EXPORT: &str = "diagnostics_last_export";
 
 /// 迁移记录表（自管，避免依赖 sqlx macros/offline）
 const CREATE_MIGRATION_TABLE: &str = "CREATE TABLE IF NOT EXISTS _wf_migrations (\
@@ -209,6 +213,21 @@ impl Db {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// WF-CUSTOM: T24 诊断导出读取全部 meta（key/value 升序）；调用方负责脱敏 [2026-12]
+    pub async fn meta_all(&self) -> Result<Vec<(String, String)>, StoreError> {
+        let rows = sqlx::query("SELECT key, value FROM meta ORDER BY key")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            entries.push((
+                row.try_get::<String, _>("key")?,
+                row.try_get::<String, _>("value")?,
+            ));
+        }
+        Ok(entries)
     }
 
     /// 读取已落库的 read_head（无记录返回 0）。

@@ -6,7 +6,7 @@
 // export_diagnostics -> T24 骨架（本段最小 JSON 导出）。
 // 事件桥：engine EngineEvent -> tokio mpsc -> 单一 pump -> app.emit(IpcEvent::name(), payload)；
 // conversation/updated 按 ConvKey 合并、50ms debounce（R19）。
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_log::log;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
+// WF-CUSTOM: T24 自启本地态同步（plugin manager is_enabled） [2026-12]
+use tauri_plugin_autostart::ManagerExt;
+// WF-CUSTOM: T24 tracing bridge 挂 registry（SubscriberExt/SubscriberInitExt） [2026-12]
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::config::Config;
 use crate::im::clock::SystemClock;
@@ -25,6 +30,8 @@ use crate::im::push::PushDispatcher;
 use crate::im::session::ImSession;
 use crate::im::state::ConnState;
 use crate::ipc::commands::{self, ConnectReply, IpcError, SendTextArgs, SendTextReply};
+// WF-CUSTOM: T24 诊断导出包（脱敏；H 门禁⑧） [2026-12]
+use crate::ipc::diagnostics::{self, DiagnosticsInput};
 use crate::pb::msgs::Message;
 // WF-CUSTOM: T23 桌面集成 trait 与平台实现（托盘/通知/自启/缓存/诊断） [2026-12]
 use crate::platform::DesktopIntegration;
@@ -35,7 +42,9 @@ use crate::ipc::dto::{
 use crate::ipc::events::{self, IpcEvent};
 use crate::store::conversation::{ConvKey, ConversationStore};
 use crate::store::cred::Cred;
-use crate::store::db::{Db, DB_FILE_NAME};
+use crate::store::db::{
+    Db, DB_FILE_NAME, META_DESKTOP_AUTOSTART, META_DIAGNOSTICS_LAST_EXPORT,
+};
 use crate::store::normalize;
 use crate::store::profile::{GroupProfile, ProfileStore, UserProfile};
 
@@ -84,6 +93,8 @@ pub struct AppState {
     pub degraded: bool,
     /// WF-CUSTOM: G-4/G-6 启动期需上报 UI 的 log/error（已脱敏，只含错误类别，不含路径/内容） [2026-12]
     pub startup_errors: Vec<String>,
+    /// WF-CUSTOM: T24 最近错误环形缓冲（诊断导出用；只存已脱敏类别文案，上限 RECENT_ERRORS_LIMIT） [2026-12]
+    pub recent_errors: StdMutex<VecDeque<String>>,
 }
 
 impl AppState {
@@ -151,6 +162,7 @@ impl AppState {
             data_dir,
             degraded,
             startup_errors,
+            recent_errors: StdMutex::new(VecDeque::new()),
         }
     }
 }
@@ -171,16 +183,88 @@ fn platform_for_this_os() -> Arc<dyn DesktopIntegration> {
     }
 }
 
+/// WF-CUSTOM: T24 日志目录（~/logs/wf-tauri-chat；与全局归档约定一致） [2026-12]
+fn log_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("logs")
+        .join("wf-tauri-chat")
+}
+
+/// WF-CUSTOM: T24 tracing -> log bridge——tracing 事件转投 plugin-log 单一 sink（文件+stdout），
+/// 避免 tracing/plugin-log 双写；级别沿用 tracing 事件级别 [2026-12]
+struct LogBridgeLayer;
+
+impl<S> tracing_subscriber::Layer<S> for LogBridgeLayer
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let mut visitor = MessageVisitor::default();
+        event.record(&mut visitor);
+        let message = if visitor.message.is_empty() {
+            event.metadata().name().to_string()
+        } else {
+            visitor.message
+        };
+        match *event.metadata().level() {
+            tracing::Level::ERROR => log::error!("{message}"),
+            tracing::Level::WARN => log::warn!("{message}"),
+            tracing::Level::INFO => log::info!("{message}"),
+            tracing::Level::DEBUG => log::debug!("{message}"),
+            tracing::Level::TRACE => log::trace!("{message}"),
+        }
+    }
+}
+
+/// tracing 事件 message 字段提取（无 message 字段时回退 metadata name）。
+#[derive(Default)]
+struct MessageVisitor {
+    message: String,
+}
+
+impl tracing::field::Visit for MessageVisitor {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        }
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "message" {
+            self.message = value.to_string();
+        }
+    }
+}
+
 /// 构造 Tauri handler：注册 command + plugin + 事件泵（冻结 §3 签名）。
 pub fn build_handler() -> tauri::Builder<tauri::Wry> {
-    // WF-CUSTOM: T23 日志接通——tracing 与 plugin-log 同进程初始化一次（T24 再收敛为单一
-    // subscriber；本批先保证 tracing 事件可见、plugin-log 落文件/stdout） [2026-12]
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+    // WF-CUSTOM: T24 日志统一——tracing 经 bridge 转投 plugin-log 单一 sink；级别 Info、
+    // 滚动 KeepOne、路径 ~/logs/wf-tauri-chat/（脱敏口径延续：无 token/密码/消息明文） [2026-12]
+    let log_dir = log_dir();
+    let _ = std::fs::create_dir_all(&log_dir);
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(LogBridgeLayer)
         .try_init();
+    let plugin_log = tauri_plugin_log::Builder::new()
+        .targets([
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+            tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Folder {
+                path: log_dir.clone(),
+                file_name: Some("wf-tauri-chat".to_string()),
+            }),
+        ])
+        .level(tauri_plugin_log::log::LevelFilter::Info)
+        .max_file_size(10 * 1024 * 1024)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepOne)
+        .build();
     let state = Arc::new(AppState::new());
     // WF-CUSTOM: G-4/G-6 启动期错误在 setup 阶段 emit log/error（AppHandle 此时才可用） [2026-12]
     let startup_errors = state.startup_errors.clone();
@@ -203,17 +287,49 @@ pub fn build_handler() -> tauri::Builder<tauri::Wry> {
             if let Err(err) = setup_state.platform.setup_tray(app.handle(), unread) {
                 log::warn!("platform tray setup failed: {err}");
             }
+            // WF-CUSTOM: T24 文件缓存骨架落位（avatars/media/tmp；V1 只建目录，下载逻辑 M4） [2026-12]
+            let cache_dir = setup_state.platform.cache_dir();
+            if let Err(err) = crate::platform::ensure_cache_layout(&cache_dir) {
+                log::warn!("cache layout failed: {err}");
+            }
+            // WF-CUSTOM: T24 自启接线——meta 本地态为 "1" 时用 platform trait 幂等确保 .desktop
+            // 存在；随后从 plugin manager 读实际状态回写 meta（Settings 切换后由 app_state 同步） [2026-12]
+            let autostart_meta = tauri::async_runtime::block_on(async {
+                setup_state
+                    .db
+                    .meta_get(META_DESKTOP_AUTOSTART)
+                    .await
+                    .ok()
+                    .flatten()
+            });
+            if autostart_meta.as_deref() == Some("1") {
+                if let Err(err) = setup_state.platform.set_autostart(true) {
+                    log::warn!("platform autostart reconcile failed: {err}");
+                }
+            }
+            let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+            let _ = tauri::async_runtime::block_on(async {
+                setup_state
+                    .db
+                    .meta_set(
+                        META_DESKTOP_AUTOSTART,
+                        if enabled { "1" } else { "0" },
+                    )
+                    .await
+            });
             Ok(())
         })
         // WF-CUSTOM: DP4 单实例必须第一个注册；二次启动 show + focus 主窗 [M3-T21]
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            // WF-CUSTOM: T23/H 门禁② 二次启动证据——show+focus 主窗后退出（不新建窗口） [2026-12]
+            log::info!("single-instance: second launch -> show+focus main window");
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
-        // WF-CUSTOM: DP4 插件 spike——log 插件本段至少可用（文件+stdout 默认目标） [M3-T21]
-        .plugin(tauri_plugin_log::Builder::new().build())
+        // WF-CUSTOM: T24 日志统一——plugin-log 落 ~/logs/wf-tauri-chat/（Info/KeepOne/10MB） [2026-12]
+        .plugin(plugin_log)
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -242,8 +358,22 @@ pub fn build_handler() -> tauri::Builder<tauri::Wry> {
 }
 
 /// app_state：连接状态 + 配置摘要（DP3）。
+///
+/// WF-CUSTOM: T24 自启本地态同步——Settings 切换 plugin 后调用本命令回写 meta
+/// `desktop_autostart`（不新增 IPC 命令，保持 15 command 冻结快照） [2026-12]
 #[tauri::command]
-async fn app_state(state: State<'_, Arc<AppState>>) -> Result<AppStateDto, IpcError> {
+async fn app_state(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppStateDto, IpcError> {
+    let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+    let _ = state
+        .db
+        .meta_set(
+            META_DESKTOP_AUTOSTART,
+            if enabled { "1" } else { "0" },
+        )
+        .await;
     let conn = {
         let guard = state
             .session
@@ -651,7 +781,8 @@ async fn refresh_profile(
     }
 }
 
-/// export_diagnostics：T24 骨架（本段最小 JSON 导出；完整 platform 集成留 Batch H）。
+/// export_diagnostics：T24 诊断导出（platform 基础快照 + 版本/conn/最近错误/store/meta；
+/// 全部脱敏，H 门禁⑧）。
 #[tauri::command]
 async fn export_diagnostics(
     state: State<'_, Arc<AppState>>,
@@ -660,32 +791,66 @@ async fn export_diagnostics(
     // WF-CUSTOM: G-7 目录白名单——只允许 data_dir 或用户主目录内的路径，拒绝任意路径
     // （先对最近存在的祖先做 realpath 校验，避免为任意路径先建目录） [2026-12]
     let dir = resolve_allowed_dir(&dir, &state.data_dir)?;
-    std::fs::create_dir_all(&dir).map_err(|_| IpcError::new("io", "创建目录失败"))?;
-    let path = dir.join(format!("wf-diagnostics-{}.json", now_ms()));
-    let self_user_id = state
+    // WF-CUSTOM: T24 platform::export_diagnostics 实装接线——平台层先落基础快照（版本/平台/
+    // 缓存目录）并创建目录；本层在同一路径合并为完整诊断包（覆盖写入） [2026-12]
+    let base_path = state
+        .platform
+        .export_diagnostics(&dir)
+        .map_err(|err| IpcError::new("io", format!("诊断导出失败: {err}")))?;
+    let conn = {
+        let guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_ref() {
+            Some(session) => commands::get_connection_state(session),
+            None => ConnStateDto::from_conn_state(ConnState::Disconnected),
+        }
+    };
+    let self_user_id_present = state
         .self_user
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone()
-        .unwrap_or_default();
-    let total_unread = commands::total_unread(&state.db)
+        .is_some();
+    let store = diagnostics::collect_store_stats(&state.db)
         .await
-        .map(|unread| unread.total)
-        .unwrap_or(0);
-    let conversations = commands::list_conversations(&state.db, CONVERSATIONS_LIMIT, 0)
+        .map_err(|err| IpcError::from_store_error(&err))?;
+    let meta = state
+        .db
+        .meta_all()
         .await
-        .map(|rows| rows.len())
-        .unwrap_or(0);
-    let payload = serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "self_user_id": self_user_id,
-        "data_dir": state.data_dir.to_string_lossy(),
-        "total_unread": total_unread,
-        "conversations": conversations,
+        .map_err(|err| IpcError::from_store_error(&err))?;
+    let mut recent_errors: Vec<String> = state.startup_errors.clone();
+    {
+        let guard = state
+            .recent_errors
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        recent_errors.extend(guard.iter().cloned());
+    }
+    let payload = diagnostics::build_diagnostics(&DiagnosticsInput {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        platform: std::env::consts::OS.to_string(),
+        exported_at_ms: now_ms(),
+        conn,
+        self_user_id_present,
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+        cache_dir: state.platform.cache_dir().to_string_lossy().to_string(),
+        degraded: state.degraded,
+        recent_errors,
+        store,
+        meta,
     });
-    let text = serde_json::to_string_pretty(&payload)
-        .map_err(|_| IpcError::new("protocol", "序列化失败"))?;
-    std::fs::write(&path, text).map_err(|_| IpcError::new("io", "写入失败"))?;
+    let path = diagnostics::write_diagnostics_at(&base_path, &payload)
+        .map_err(|err| IpcError::new("io", format!("诊断导出失败: {err}")))?;
+    // WF-CUSTOM: T24 meta 记录最近一次导出（path|timestamp_ms） [2026-12]
+    let _ = state
+        .db
+        .meta_set(
+            META_DIAGNOSTICS_LAST_EXPORT,
+            &format!("{}|{}", path.to_string_lossy(), now_ms()),
+        )
+        .await;
     Ok(ExportReply {
         path: path.to_string_lossy().to_string(),
     })
@@ -728,6 +893,17 @@ async fn pump_events(app: AppHandle, state: Arc<AppState>) {
                             .clone()
                             .unwrap_or_default();
                         for ipc in engine_event_to_ipc(other, &self_user) {
+                            // WF-CUSTOM: T24 最近错误环形缓冲（诊断导出用；只存已脱敏类别文案） [2026-12]
+                            if let IpcEvent::LogError(ref payload) = ipc {
+                                let mut guard = state
+                                    .recent_errors
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                if guard.len() >= diagnostics::RECENT_ERRORS_LIMIT {
+                                    guard.pop_front();
+                                }
+                                guard.push_back(payload.message.clone());
+                            }
                             emit_ipc(&app, ipc);
                         }
                     }
