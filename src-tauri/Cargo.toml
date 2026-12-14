@@ -207,6 +207,12 @@ path = "tests/contract/convkey.rs"
 name = "contract_normalize"
 path = "tests/contract/normalize.rs"
 
+# WF-CUSTOM: Batch G tester 独立验证补充用例（8 方向：convkey 边界矩阵/normalize 回滚与竞态/
+# 归一后引擎回归/IPC 注入与 E-OBS-1 固化/token 泄露面/gui 门控快照） [2026-12]
+[[test]]
+name = "contract_g_independent"
+path = "tests/contract/g_independent.rs"
+
 # WF-CUSTOM: 真机门控用例（#[ignore]，默认不跑） [M1-B1]
 [[test]]
 name = "live"

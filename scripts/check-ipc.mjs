@@ -207,11 +207,119 @@ if (tsEventMatch) {
   }
 }
 
+// ===== Batch G tester 扩展（方向 7）：u64 注入面固化 + 15 command 快照 [2026-12] =====
+
+// 7a. u64/i64 注入面：Rust DTO 字段一律不得出现原生 u64/i64 类型（必须 String 化，
+// 否则 JS Number 精度丢失 >2^53；u64::MAX/负数/浮点注入会静默截断）。
+for (const [structName, fields] of Object.entries(rustStructs)) {
+  for (const field of fields) {
+    if (/^(u64|i64)$/.test(field.type)) {
+      failures.push(
+        `${structName}.${field.name}: Rust 原生 ${field.type} 禁止出现在 IPC DTO（必须 String 化，u64::MAX/负数/浮点注入才安全）`,
+      );
+    }
+  }
+}
+
+// 7b. TS 侧 64 位语义字段（seq/ts/id/expires）必须是 string，不得是 number。
+const U64_NAME_RE = /(_seq|_ts|_id|message_id|expires_ts|before_seq|read_seq|last_seq|last_ts|last_message_id|server_timestamp|updated_at)$/;
+for (const [structName, fields] of Object.entries(tsInterfaces)) {
+  for (const field of fields) {
+    if (U64_NAME_RE.test(field.name) && field.type === "number") {
+      failures.push(
+        `${structName}.${field.name}: TS number 承载 64 位字段（u64::MAX 精度丢失），必须 string`,
+      );
+    }
+  }
+}
+
+// 7c. number 字段快照（负数/浮点注入面固化）：TS 侧允许 number 的 (struct.field) 必须与
+// 冻结清单完全一致——新增 number 字段必须显式改本清单（<2^53 评审）。
+const NUMERIC_ALLOWLIST = [
+  "ConnStateDto.attempt",
+  "ConversationDto.conv_type",
+  "ConversationDto.line",
+  "MessageContentDto.content_type",
+  "MessageContentDto.persist_flag",
+  "ConversationRowDto.conv_type",
+  "ConversationRowDto.line",
+  "ConversationRowDto.last_content_type",
+  "ConversationRowDto.unread",
+  "StoredMessageDto.content_type",
+  "StoredMessageDto.persist_flag",
+  "StoredMessageDto.status",
+  "UnreadDto.total",
+  "ProfileCountDto.users",
+  "ProfileCountDto.groups",
+  "MsgFailedDto.code",
+];
+const actualNumeric = [];
+for (const [structName, fields] of Object.entries(tsInterfaces)) {
+  for (const field of fields) {
+    if (field.type === "number") actualNumeric.push(`${structName}.${field.name}`);
+  }
+}
+actualNumeric.sort();
+const allowlistSorted = [...NUMERIC_ALLOWLIST].sort();
+for (const entry of actualNumeric) {
+  if (!allowlistSorted.includes(entry)) {
+    failures.push(`number 字段快照漂移：${entry} 不在冻结清单（负数/浮点注入面需评审）`);
+  }
+}
+for (const entry of allowlistSorted) {
+  if (!actualNumeric.includes(entry)) {
+    failures.push(`number 字段快照漂移：冻结清单中的 ${entry} 已不存在，请更新清单`);
+  }
+}
+
+// 7d. 15 command 清单快照（含 refresh_profile，固化现状供评审对照 DP3）。
+const FROZEN_COMMANDS = [
+  "app_state",
+  "login",
+  "connect",
+  "disconnect",
+  "send_text",
+  "resend_message",
+  "list_conversations",
+  "list_messages",
+  "mark_read",
+  "set_active",
+  "set_flags",
+  "total_unread",
+  "get_profile",
+  "refresh_profile",
+  "export_diagnostics",
+];
+if (rustCommandMatch) {
+  const rustCmds = [...rustCommandMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  if (rustCmds.length !== 15) {
+    failures.push(`COMMANDS 快照：期望 15 个（DP3 14 行清单），实际 ${rustCmds.length} 个`);
+  }
+  if (!rustCmds.includes("refresh_profile")) {
+    failures.push("COMMANDS 快照：缺少 refresh_profile");
+  }
+  for (const frozen of FROZEN_COMMANDS) {
+    if (!rustCmds.includes(frozen)) {
+      failures.push(`COMMANDS 快照：缺少冻结命令 ${frozen}`);
+    }
+  }
+  for (const cmd of rustCmds) {
+    if (!FROZEN_COMMANDS.includes(cmd)) {
+      failures.push(`COMMANDS 快照：出现清单外命令 ${cmd}（需评审对照 DP3 后更新快照）`);
+    }
+  }
+}
+
+// 7e. 事件数快照：8 个（M2 冻结，不新增名字）。
+if (rustEventNames.length !== 8) {
+  failures.push(`EVENTS 快照：期望 8 个事件，实际 ${rustEventNames.length} 个`);
+}
+
 if (failures.length > 0) {
   console.error("IPC 契约比对失败：");
   for (const failure of failures) console.error(`  - ${failure}`);
   process.exit(1);
 }
 console.log(
-  `IPC 契约比对通过：${dtoNames.length} 个 DTO、${rustCommandMatch ? [...rustCommandMatch[1].matchAll(/"([^"]+)"/g)].length : 0} 个命令、${rustEventNames.length} 个事件`,
+  `IPC 契约比对通过：${dtoNames.length} 个 DTO、${rustCommandMatch ? [...rustCommandMatch[1].matchAll(/"([^"]+)"/g)].length : 0} 个命令、${rustEventNames.length} 个事件、number 注入面 ${actualNumeric.length} 处固化`,
 );
