@@ -22,6 +22,7 @@ use wf_tauri_chat_lib::store::cred::Cred;
 use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_GAP_EVENTS};
 use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::MessageStore;
+use wf_tauri_chat_lib::store::normalize;
 use wf_tauri_chat_lib::store::profile::ProfileStore;
 
 /// 成功
@@ -226,10 +227,19 @@ async fn open_db() -> Result<Arc<Db>, u8> {
         EXIT_STORE
     })?;
     let path = dir.join(DB_FILE_NAME);
-    Db::open(&path).await.map(Arc::new).map_err(|err| {
+    let db = Db::open(&path).await.map(Arc::new).map_err(|err| {
         eprintln!("store open failed: {}", store_category(&err));
         EXIT_STORE
-    })
+    })?;
+    // WF-CUSTOM: M3-T21 normalize 启动接线（Db::open 后、engine 启动前；幂等，二次运行 skipped） [M3-T21]
+    match normalize::run_once(&db).await {
+        Ok(report) => eprintln!(
+            "normalize: messages_updated={} conv_rebuilt={} skipped={}",
+            report.messages_updated, report.conv_rebuilt, report.skipped
+        ),
+        Err(err) => eprintln!("normalize failed: {}", store_category(&err)),
+    }
+    Ok(db)
 }
 
 /// login：app-server /login_pwd（token 不下发 IPC，只打印 userId/userName）。

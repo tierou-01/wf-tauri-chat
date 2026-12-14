@@ -1,0 +1,825 @@
+// WF-CUSTOM: 野火IM 桌面客户端 Tauri IPC 适配层（全仓唯一 tauri 宏/emit 出现处） [M3-T21]
+// 边界（DP3/R21）：本文件只做薄壳转调——参数反序列化 -> ipc::commands / ipc::events /
+// store::profile / engine -> Result<T, IpcError>；业务逻辑仍在 im/store 模块。
+// 例外（DP3 明确列示）：set_active -> ConversationStore::set_active、get_profile ->
+// ProfileStore::get_user/get_group、refresh_profile -> ImEngine::refresh_users/refresh_groups、
+// export_diagnostics -> T24 骨架（本段最小 JSON 导出）。
+// 事件桥：engine EngineEvent -> tokio mpsc -> 单一 pump -> app.emit(IpcEvent::name(), payload)；
+// conversation/updated 按 ConvKey 合并、50ms debounce（R19）。
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_log::log;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::JoinHandle;
+
+use crate::config::Config;
+use crate::im::clock::SystemClock;
+use crate::im::convkey::person_peer;
+use crate::im::engine::{EngineConfig, EngineEvent, EngineHandle, ImEngine, ProfileKind};
+use crate::im::push::PushDispatcher;
+use crate::im::session::ImSession;
+use crate::im::state::ConnState;
+use crate::ipc::commands::{self, ConnectReply, IpcError, SendTextArgs, SendTextReply};
+use crate::ipc::dto::{
+    ConnStateDto, ConversationDto, ConversationRowDto, HistoryPageDto, LogErrorDto,
+    MessageContentDto, MsgReceivedDto, ProfileUpdatedDto, StoredMessageDto, UnreadDto,
+};
+use crate::ipc::events::{self, IpcEvent};
+use crate::store::conversation::{ConvKey, ConversationStore};
+use crate::store::cred::Cred;
+use crate::store::db::{Db, DB_FILE_NAME};
+use crate::store::normalize;
+use crate::store::profile::{GroupProfile, ProfileStore, UserProfile};
+
+/// 14 行 command 清单（DP3；get_profile/refresh_profile 同属一行，共 15 个命令名）。
+pub const COMMANDS: [&str; 15] = [
+    "app_state",
+    "login",
+    "connect",
+    "disconnect",
+    "send_text",
+    "resend_message",
+    "list_conversations",
+    "list_messages",
+    "mark_read",
+    "set_active",
+    "set_flags",
+    "total_unread",
+    "get_profile",
+    "refresh_profile",
+    "export_diagnostics",
+];
+
+/// 会话列表单次读取上限（UI 首屏）。
+const CONVERSATIONS_LIMIT: u32 = 200;
+/// IM token 有效期（24h；M2 LoginReply 不带过期时间，IPC 侧按登录时刻推算）。
+const TOKEN_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// conversation/updated 合并窗口（R19）。
+const DEBOUNCE_MS: u64 = 50;
+
+/// 应用状态（冻结 §3：db、session、engine、cfg；另加凭据/self_user/data_dir/pump）。
+pub struct AppState {
+    pub db: Arc<Db>,
+    pub session: StdMutex<Option<Arc<ImSession>>>,
+    pub engine: AsyncMutex<Option<EngineHandle>>,
+    pub pump: AsyncMutex<Option<JoinHandle<()>>>,
+    pub cfg: Arc<Config>,
+    pub cred: StdMutex<Option<Cred>>,
+    pub self_user: StdMutex<Option<String>>,
+    pub data_dir: PathBuf,
+}
+
+impl AppState {
+    /// 启动路径：配置加载 -> Db::open -> normalize::run_once（engine 启动前）。
+    fn new() -> Self {
+        let cfg = Config::load().unwrap_or_else(|err| {
+            eprintln!("config load failed: {err}");
+            Config::default()
+        });
+        let data_dir = Db::data_dir().unwrap_or_else(|| PathBuf::from("."));
+        let path = data_dir.join(DB_FILE_NAME);
+        let db = tauri::async_runtime::block_on(async {
+            match Db::open(&path).await {
+                Ok(db) => Ok(db),
+                Err(err) => {
+                    eprintln!(
+                        "store open failed: {}",
+                        crate::im::engine::store_error_category(&err)
+                    );
+                    Db::open_in_memory().await
+                }
+            }
+        });
+        let db = match db {
+            Ok(db) => Arc::new(db),
+            Err(err) => {
+                eprintln!(
+                    "store in-memory open failed: {}",
+                    crate::im::engine::store_error_category(&err)
+                );
+                panic!("无法打开数据库");
+            }
+        };
+        // WF-CUSTOM: M3-T21 normalize 启动接线（Db::open 后、engine 启动前；幂等） [M3-T21]
+        match tauri::async_runtime::block_on(normalize::run_once(&db)) {
+            Ok(report) => eprintln!(
+                "normalize: messages_updated={} conv_rebuilt={} skipped={}",
+                report.messages_updated, report.conv_rebuilt, report.skipped
+            ),
+            Err(err) => eprintln!(
+                "normalize failed: {}",
+                crate::im::engine::store_error_category(&err)
+            ),
+        }
+        Self {
+            db,
+            session: StdMutex::new(None),
+            engine: AsyncMutex::new(None),
+            pump: AsyncMutex::new(None),
+            cfg: Arc::new(cfg),
+            cred: StdMutex::new(None),
+            self_user: StdMutex::new(None),
+            data_dir,
+        }
+    }
+}
+
+/// 构造 Tauri handler：注册 command + plugin + 事件泵（冻结 §3 签名）。
+pub fn build_handler() -> tauri::Builder<tauri::Wry> {
+    let state = Arc::new(AppState::new());
+    tauri::Builder::default()
+        // WF-CUSTOM: DP4 单实例必须第一个注册；二次启动 show + focus 主窗 [M3-T21]
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        // WF-CUSTOM: DP4 插件 spike——log 插件本段至少可用（文件+stdout 默认目标） [M3-T21]
+        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            app_state,
+            login,
+            connect,
+            disconnect,
+            send_text,
+            resend_message,
+            list_conversations,
+            list_messages,
+            mark_read,
+            set_active,
+            set_flags,
+            total_unread,
+            get_profile,
+            refresh_profile,
+            export_diagnostics
+        ])
+}
+
+/// app_state：连接状态 + 配置摘要（DP3）。
+#[tauri::command]
+async fn app_state(state: State<'_, Arc<AppState>>) -> Result<AppStateDto, IpcError> {
+    let conn = {
+        let guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match guard.as_ref() {
+            Some(session) => commands::get_connection_state(session),
+            None => ConnStateDto::from_conn_state(ConnState::Disconnected),
+        }
+    };
+    let self_user_id = state
+        .self_user
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    Ok(AppStateDto {
+        conn,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        self_user_id,
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+    })
+}
+
+/// login：账号密码登录（token 不下发 IPC，只回 userId/userName/expiresTs）。
+#[tauri::command]
+async fn login(
+    state: State<'_, Arc<AppState>>,
+    mobile: String,
+    password: String,
+    client_id: String,
+) -> Result<LoginReplyDto, IpcError> {
+    let cred = Cred::new(mobile, password, client_id);
+    let reply = commands::login(&state.cfg, &cred).await?;
+    let expires_ts = now_ms() + TOKEN_TTL_MS;
+    {
+        let mut guard = state
+            .cred
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(cred);
+    }
+    {
+        let mut guard = state
+            .self_user
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(reply.user_id.clone());
+    }
+    log::info!("ipc login ok user_id={}", reply.user_id);
+    Ok(LoginReplyDto {
+        user_id: reply.user_id,
+        user_name: reply.user_name,
+        expires_ts: expires_ts.to_string(),
+    })
+}
+
+/// connect：建 ImSession + 启动 engine 与事件泵（DP3）。
+#[tauri::command]
+async fn connect(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<ConnectReply, IpcError> {
+    let cred = {
+        let guard = state
+            .cred
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let Some(cred) = cred else {
+        return Err(IpcError::new("auth", "未登录"));
+    };
+    let (session, reply) = commands::connect(&state.cfg, &cred).await?;
+    let session = Arc::new(session);
+    let self_user = session.login_result().user_id.clone();
+    log::info!("ipc connect ok user_id={}", self_user);
+    {
+        let mut guard = state
+            .self_user
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(self_user.clone());
+    }
+    {
+        let mut guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = Some(session.clone());
+    }
+    // 事件泵：PushDispatcher -> engine -> EngineHandle -> pump -> app.emit
+    let events = session.take_events().await;
+    let (dispatcher, rx) = PushDispatcher::new(session.clone(), events);
+    tokio::spawn(dispatcher.run());
+    let engine = ImEngine::new(
+        session.clone(),
+        state.db.clone(),
+        EngineConfig::new(self_user, Arc::new(SystemClock)),
+    );
+    let handle = engine.spawn(rx);
+    {
+        let mut guard = state.engine.lock().await;
+        *guard = Some(handle);
+    }
+    let app_state = state.inner().clone();
+    let pump = tokio::spawn(pump_events(app, app_state));
+    {
+        let mut guard = state.pump.lock().await;
+        if let Some(old) = guard.take() {
+            old.abort();
+        }
+        *guard = Some(pump);
+    }
+    Ok(reply)
+}
+
+/// disconnect：停事件泵 + 关 engine + 主动断开（幂等）。
+#[tauri::command]
+async fn disconnect(state: State<'_, Arc<AppState>>) -> Result<(), IpcError> {
+    {
+        let mut guard = state.pump.lock().await;
+        if let Some(handle) = guard.take() {
+            handle.abort();
+        }
+    }
+    {
+        let mut guard = state.engine.lock().await;
+        if let Some(mut handle) = guard.take() {
+            handle.shutdown().await;
+        }
+    }
+    let session = {
+        let mut guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.take()
+    };
+    if let Some(session) = session {
+        commands::disconnect(&session).await?;
+    }
+    Ok(())
+}
+
+/// send_text：发送文本（MS ack 双 BE64 -> IPC string）。
+#[tauri::command]
+async fn send_text(
+    state: State<'_, Arc<AppState>>,
+    conv_type: i32,
+    target: String,
+    line: i32,
+    text: String,
+) -> Result<SendTextReply, IpcError> {
+    let session = {
+        let guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let Some(session) = session else {
+        return Err(IpcError::new("network", "未连接"));
+    };
+    let args = SendTextArgs {
+        conv_type,
+        target,
+        text,
+        line,
+    };
+    let reply = commands::send_text(&session, args).await?;
+    log::info!("ipc send_text ok message_id={}", reply.message_id);
+    Ok(reply)
+}
+
+/// resend_message：重发 outbox 条目（T16）。
+#[tauri::command]
+async fn resend_message(
+    state: State<'_, Arc<AppState>>,
+    seq: String,
+) -> Result<SendTextReply, IpcError> {
+    let seq = seq
+        .parse::<i64>()
+        .map_err(|_| IpcError::new("protocol", "seq 非法"))?;
+    let session = {
+        let guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let Some(session) = session else {
+        return Err(IpcError::new("network", "未连接"));
+    };
+    let sent = session
+        .resend_message(&state.db, seq)
+        .await
+        .map_err(IpcError::from)?;
+    Ok(SendTextReply::from(sent))
+}
+
+/// list_conversations：会话列表（top DESC, last_ts DESC）。
+#[tauri::command]
+async fn list_conversations(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<ConversationRowDto>, IpcError> {
+    commands::list_conversations(&state.db, CONVERSATIONS_LIMIT, 0).await
+}
+
+/// list_messages：历史分页（before_seq 为本地 seq 十进制 string）。
+#[tauri::command]
+async fn list_messages(
+    state: State<'_, Arc<AppState>>,
+    conv_type: i32,
+    target: String,
+    line: i32,
+    before_seq: Option<String>,
+    limit: u32,
+) -> Result<HistoryPageDto, IpcError> {
+    let page = commands::list_messages(
+        &state.db,
+        conv_type,
+        &target,
+        line,
+        before_seq,
+        limit,
+    )
+    .await?;
+    log::info!(
+        "ipc list_messages conv={}:{}:{} count={} has_more={}",
+        conv_type, target, line, page.messages.len(), page.has_more
+    );
+    Ok(page)
+}
+
+/// mark_read：未读清零（read_seq 由 UI 取会话 last_seq；M2 冻结签名要求显式游标）。
+#[tauri::command]
+async fn mark_read(
+    state: State<'_, Arc<AppState>>,
+    conv_type: i32,
+    target: String,
+    line: i32,
+    read_seq: String,
+) -> Result<(), IpcError> {
+    commands::mark_read(&state.db, conv_type, &target, line, read_seq.clone()).await?;
+    log::info!(
+        "ipc mark_read conv={}:{}:{} read_seq={}",
+        conv_type, target, line, read_seq
+    );
+    Ok(())
+}
+
+/// set_active：当前打开会话（DP3 例外：直接转调 ConversationStore）。
+#[tauri::command]
+async fn set_active(
+    state: State<'_, Arc<AppState>>,
+    conv_type: Option<i32>,
+    target: Option<String>,
+    line: Option<i32>,
+) -> Result<(), IpcError> {
+    let key = match (conv_type, target, line) {
+        (Some(conv_type), Some(target), Some(line)) => {
+            Some(ConvKey::new(conv_type, target, line))
+        }
+        _ => None,
+    };
+    ConversationStore::set_active(&state.db, key.as_ref())
+        .await
+        .map_err(|err| IpcError::from_store_error(&err))
+}
+
+/// set_flags：置顶/免打扰本地位。
+#[tauri::command]
+async fn set_flags(
+    state: State<'_, Arc<AppState>>,
+    conv_type: i32,
+    target: String,
+    line: i32,
+    top: Option<bool>,
+    mute: Option<bool>,
+) -> Result<(), IpcError> {
+    commands::set_flags(&state.db, conv_type, &target, line, top, mute).await
+}
+
+/// total_unread：全部会话未读和。
+#[tauri::command]
+async fn total_unread(state: State<'_, Arc<AppState>>) -> Result<UnreadDto, IpcError> {
+    commands::total_unread(&state.db).await
+}
+
+/// get_profile：本地资料缓存读取（DP3 例外：直接转调 ProfileStore）。
+#[tauri::command]
+async fn get_profile(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+    kind: Option<String>,
+) -> Result<Vec<ProfileDto>, IpcError> {
+    let kind = kind.unwrap_or_else(|| "user".to_string());
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        if kind == "group" {
+            match ProfileStore::get_group(&state.db, &id).await {
+                Ok(Some(profile)) => out.push(ProfileDto::from_group(profile)),
+                Ok(None) => out.push(ProfileDto::missing_group(id)),
+                Err(err) => return Err(IpcError::from_store_error(&err)),
+            }
+        } else {
+            match ProfileStore::get_user(&state.db, &id).await {
+                Ok(Some(profile)) => out.push(ProfileDto::from_user(profile)),
+                Ok(None) => out.push(ProfileDto::missing_user(id)),
+                Err(err) => return Err(IpcError::from_store_error(&err)),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// refresh_profile：拉取并写资料缓存（DP3 例外：转调 ImEngine::refresh_users/groups）。
+#[tauri::command]
+async fn refresh_profile(
+    state: State<'_, Arc<AppState>>,
+    ids: Vec<String>,
+    kind: Option<String>,
+) -> Result<Vec<ProfileDto>, IpcError> {
+    let session = {
+        let guard = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.clone()
+    };
+    let Some(session) = session else {
+        return Err(IpcError::new("network", "未连接"));
+    };
+    let self_user = state
+        .self_user
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let engine = ImEngine::new(
+        session,
+        state.db.clone(),
+        EngineConfig::new(self_user, Arc::new(SystemClock)),
+    );
+    let kind = kind.unwrap_or_else(|| "user".to_string());
+    if kind == "group" {
+        let profiles = engine
+            .refresh_groups(&ids)
+            .await
+            .map_err(IpcError::from)?;
+        Ok(profiles.into_iter().map(ProfileDto::from_group).collect())
+    } else {
+        let profiles = engine
+            .refresh_users(&ids)
+            .await
+            .map_err(IpcError::from)?;
+        Ok(profiles.into_iter().map(ProfileDto::from_user).collect())
+    }
+}
+
+/// export_diagnostics：T24 骨架（本段最小 JSON 导出；完整 platform 集成留 Batch H）。
+#[tauri::command]
+async fn export_diagnostics(
+    state: State<'_, Arc<AppState>>,
+    dir: String,
+) -> Result<ExportReply, IpcError> {
+    let dir = PathBuf::from(&dir);
+    std::fs::create_dir_all(&dir).map_err(|_| IpcError::new("io", "创建目录失败"))?;
+    let path = dir.join(format!("wf-diagnostics-{}.json", now_ms()));
+    let self_user_id = state
+        .self_user
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+        .unwrap_or_default();
+    let total_unread = commands::total_unread(&state.db)
+        .await
+        .map(|unread| unread.total)
+        .unwrap_or(0);
+    let conversations = commands::list_conversations(&state.db, CONVERSATIONS_LIMIT, 0)
+        .await
+        .map(|rows| rows.len())
+        .unwrap_or(0);
+    let payload = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "self_user_id": self_user_id,
+        "data_dir": state.data_dir.to_string_lossy(),
+        "total_unread": total_unread,
+        "conversations": conversations,
+    });
+    let text = serde_json::to_string_pretty(&payload)
+        .map_err(|_| IpcError::new("protocol", "序列化失败"))?;
+    std::fs::write(&path, text).map_err(|_| IpcError::new("io", "写入失败"))?;
+    Ok(ExportReply {
+        path: path.to_string_lossy().to_string(),
+    })
+}
+
+/// 事件泵：engine 事件 -> IPC 事件；conversation/updated 按 ConvKey 合并、50ms debounce。
+async fn pump_events(app: AppHandle, state: Arc<AppState>) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(DEBOUNCE_MS));
+    let mut pending: HashMap<ConvKey, ConversationRowDto> = HashMap::new();
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {
+                for (_, row) in pending.drain() {
+                    log::info!("ipc event {}", events::CONVERSATION_UPDATED);
+                    let _ = app.emit(events::CONVERSATION_UPDATED, row);
+                }
+            }
+            event = async {
+                let mut guard = state.engine.lock().await;
+                match guard.as_mut() {
+                    Some(handle) => handle.next_event().await,
+                    None => None,
+                }
+            } => {
+                match event {
+                    Some(EngineEvent::ConversationUpdated(row)) => {
+                        let key = ConvKey::new(row.conv_type, row.target.clone(), row.line);
+                        pending.insert(key, ConversationRowDto::from(row));
+                    }
+                    Some(other) => {
+                        let self_user = state
+                            .self_user
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .clone()
+                            .unwrap_or_default();
+                        for ipc in engine_event_to_ipc(other, &self_user) {
+                            emit_ipc(&app, ipc);
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    for (_, row) in pending.drain() {
+        let _ = app.emit(events::CONVERSATION_UPDATED, row);
+    }
+}
+
+/// EngineEvent -> IPC 事件（MessageStored 的 target 必须归一，禁止透传原始 pb target）。
+fn engine_event_to_ipc(event: EngineEvent, self_user: &str) -> Vec<IpcEvent> {
+    match event {
+        EngineEvent::State(conn) => {
+            vec![IpcEvent::ConnState(ConnStateDto::from_conn_state(conn))]
+        }
+        EngineEvent::MessageStored { seq, message } => {
+            // WF-CUSTOM: M3-T21 事件桥归一——单聊 target==self 时取 from_user，禁止把未归一
+            // target 透给 UI（T20 遗留收口） [M3-T21]
+            let target = person_peer(
+                message.conversation.r#type,
+                &message.conversation.target,
+                &message.from_user,
+                self_user,
+            )
+            .to_string();
+            let conversation = ConversationDto {
+                conv_type: message.conversation.r#type,
+                target: target.clone(),
+                line: message.conversation.line,
+            };
+            let received = MsgReceivedDto {
+                message_id: message.message_id.to_string(),
+                conversation: conversation.clone(),
+                from_user: message.from_user.clone(),
+                content: MessageContentDto {
+                    content_type: message.content.r#type,
+                    searchable_content: message.content.searchable_content.clone(),
+                    push_content: message.content.push_content.clone(),
+                    persist_flag: message.content.persist_flag,
+                },
+                server_timestamp: message.server_timestamp.to_string(),
+                to_user: message.to_user.clone(),
+                to: message.to.clone(),
+            };
+            let mut out = vec![IpcEvent::MsgReceived(received)];
+            if let Some(seq) = seq {
+                out.push(IpcEvent::MsgStored(StoredMessageDto {
+                    seq: seq.to_string(),
+                    message_id: Some(message.message_id.to_string()),
+                    conversation,
+                    from_user: message.from_user.clone(),
+                    to_user: message.to_user.clone(),
+                    content_type: message.content.r#type,
+                    searchable_content: message.content.searchable_content.clone(),
+                    push_content: message.content.push_content.clone(),
+                    persist_flag: message.content.persist_flag,
+                    server_ts: message.server_timestamp.to_string(),
+                    local_ts: message.server_timestamp.to_string(),
+                    status: 1,
+                    error_code: None,
+                    is_from_self: message.from_user == self_user,
+                    gap_before: false,
+                }));
+            }
+            out
+        }
+        EngineEvent::ConversationUpdated(row) => {
+            vec![IpcEvent::ConversationUpdated(ConversationRowDto::from(row))]
+        }
+        EngineEvent::ProfileUpdated { kind, ids } => {
+            vec![IpcEvent::ProfileUpdated(ProfileUpdatedDto {
+                kind: match kind {
+                    ProfileKind::User => "user".to_string(),
+                    ProfileKind::Group => "group".to_string(),
+                },
+                ids,
+            })]
+        }
+        EngineEvent::PullFailed(err) => {
+            vec![IpcEvent::LogError(LogErrorDto::error(format!(
+                "pull failed: {err}"
+            )))]
+        }
+        EngineEvent::Kicked(reason) => vec![
+            IpcEvent::ConnState(ConnStateDto::from_conn_state(ConnState::Kicked)),
+            IpcEvent::LogError(LogErrorDto::error(format!("kicked: {reason}"))),
+        ],
+        EngineEvent::StoreFailed(err) => {
+            vec![IpcEvent::LogError(LogErrorDto::error(format!(
+                "store failed: {}",
+                crate::im::engine::store_error_category(&err)
+            )))]
+        }
+        EngineEvent::Duplicate { .. } => Vec::new(),
+    }
+}
+
+/// 单一 emit 点（事件名来自 ipc::events 常量表）。
+fn emit_ipc(app: &AppHandle, event: IpcEvent) {
+    log::info!("ipc event {}", event.name());
+    let result = match event {
+        IpcEvent::ConnState(payload) => app.emit(events::CONN_STATE, payload),
+        IpcEvent::MsgReceived(payload) => app.emit(events::MSG_RECEIVED, payload),
+        IpcEvent::MsgSent(payload) => app.emit(events::MSG_SENT, payload),
+        IpcEvent::MsgFailed(payload) => app.emit(events::MSG_FAILED, payload),
+        IpcEvent::LogError(payload) => app.emit(events::LOG_ERROR, payload),
+        IpcEvent::ConversationUpdated(payload) => {
+            app.emit(events::CONVERSATION_UPDATED, payload)
+        }
+        IpcEvent::MsgStored(payload) => app.emit(events::MSG_STORED, payload),
+        IpcEvent::ProfileUpdated(payload) => app.emit(events::PROFILE_UPDATED, payload),
+    };
+    if let Err(err) = result {
+        eprintln!("emit failed: {err}");
+    }
+}
+
+/// app_state 返回形状（DP3：conn/version/selfUserId/dataDir）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppStateDto {
+    pub conn: ConnStateDto,
+    pub version: String,
+    pub self_user_id: String,
+    pub data_dir: String,
+}
+
+/// login 返回形状（token 不下发；expiresTs 为登录时刻 + 24h）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoginReplyDto {
+    pub user_id: String,
+    pub user_name: String,
+    pub expires_ts: String,
+}
+
+/// 资料 DTO（user/group 统一形状；display_name_or_id 为 UI 兜底名）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProfileDto {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub display_name: String,
+    pub portrait: String,
+    pub not_found: bool,
+    pub not_modified: bool,
+    pub display_name_or_id: String,
+}
+
+impl ProfileDto {
+    fn from_user(profile: UserProfile) -> Self {
+        let display_name_or_id = profile.display_name_or_uid();
+        Self {
+            kind: "user".to_string(),
+            id: profile.uid,
+            name: profile.name,
+            display_name: profile.display_name,
+            portrait: profile.portrait,
+            not_found: profile.not_found,
+            not_modified: profile.not_modified,
+            display_name_or_id,
+        }
+    }
+
+    fn from_group(profile: GroupProfile) -> Self {
+        let display_name_or_id = profile.display_name_or_id();
+        Self {
+            kind: "group".to_string(),
+            id: profile.group_id,
+            name: profile.name,
+            display_name: String::new(),
+            portrait: profile.portrait,
+            not_found: profile.not_found,
+            not_modified: profile.not_modified,
+            display_name_or_id,
+        }
+    }
+
+    fn missing_user(uid: String) -> Self {
+        Self {
+            kind: "user".to_string(),
+            id: uid.clone(),
+            name: uid.clone(),
+            display_name: String::new(),
+            portrait: String::new(),
+            not_found: true,
+            not_modified: false,
+            display_name_or_id: uid,
+        }
+    }
+
+    fn missing_group(gid: String) -> Self {
+        Self {
+            kind: "group".to_string(),
+            id: gid.clone(),
+            name: gid.clone(),
+            display_name: String::new(),
+            portrait: String::new(),
+            not_found: true,
+            not_modified: false,
+            display_name_or_id: gid,
+        }
+    }
+}
+
+/// export_diagnostics 返回形状（T24 骨架）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExportReply {
+    pub path: String,
+}
+
+/// 当前毫秒（expiresTs/诊断文件名用）。
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}

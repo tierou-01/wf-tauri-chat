@@ -1121,6 +1121,11 @@ async fn run_headless(extra_envs: &[(&str, String)], args: &[&str]) -> HeadlessR
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    // WF-CUSTOM: gui feature 测试运行需 T19 gst 垫片（headless bin 在 gui feature 下链接 webkit）；
+    // env_clear 后显式透传父进程 LD_PRELOAD，避免 symbol lookup error [M3-T21]
+    if let Ok(preload) = std::env::var("LD_PRELOAD") {
+        cmd.env("LD_PRELOAD", preload);
+    }
     for (key, value) in extra_envs {
         cmd.env(key, value);
     }

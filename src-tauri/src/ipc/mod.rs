@@ -4,3 +4,7 @@
 pub mod commands;
 pub mod dto;
 pub mod events;
+
+// WF-CUSTOM: M3-T21 Tauri 适配层（全仓唯一 tauri 宏/emit 出现处；gui feature 门控） [M3-T21]
+#[cfg(feature = "gui")]
+pub mod tauri;
