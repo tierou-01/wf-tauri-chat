@@ -12,7 +12,12 @@ edition = "2024"
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "wf_tauri_chat_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# WF-CUSTOM: M3-FIX-02 桌面客户端只需 rlib（bin 链 lib）；staticlib/cdylib 会让 cargo 省略
+# extra-filename，release(panic=abort) 与 test(panic=unwind) 两套 profile 的 lib 输出同名互相
+# 覆盖（cargo#6313 邻近形态：crate-type 含 staticlib/cdylib 时 cargo 省略 extra-filename 致同名
+# 覆盖，非该 issue 本体），bin 链到错 metadata 的 rlib → undefined reference。移动端若需
+# staticlib/cdylib 再单独开 crate-type。 [2026-12]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -66,15 +71,22 @@ tokio-test = "0.4"
 auto-launch = "0.6"
 
 # WF-CUSTOM: M3-T21 桌面入口显式 required-features，default 构建不产无 GUI 发行物 [M3-T21]
+# WF-CUSTOM: M3-FIX-01 bin 单元不再作为测试目标（test=false）——仅减少 cargo test 对 bin 的
+# 直接测试构建；单独不足以消除双建：integration test 仍会经 CARGO_BIN_EXE 构建 bin 单元。
+# 真正消除同名覆盖的是 M3-FIX-02（crate-type 收敛为 rlib，恢复 extra-filename，release(panic=abort)
+# 与 test(panic=unwind) 两套 profile 输出不同文件名；cargo#6313 邻近形态，非该 issue 本体）。
+# 勿据本条回退 M3-FIX-02，否则链接失败复发；0 用例空测试本无价值。[2026-12]
 [[bin]]
 name = "wf-tauri-chat"
 path = "src/main.rs"
 required-features = ["gui"]
+test = false
 
 # WF-CUSTOM: M1 验收入口 wf-headless（只链 im 模块，不链 tauri/webkit） [M1-C2]
 [[bin]]
 name = "wf-headless"
 path = "src/bin/headless.rs"
+test = false
 
 # WF-CUSTOM: tests/contract 下的契约用例显式注册为独立测试目标 [M1-A1]
 [[test]]
