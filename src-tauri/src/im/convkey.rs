@@ -21,10 +21,18 @@ pub fn person_peer<'a>(
     if conv_type != CONV_TYPE_PERSON {
         return target;
     }
+    // WF-CUSTOM: DEF-G-01 护栏——self_user 为空说明登录态未知，禁止归一（否则 ""=="" 会把
+    // 空 target 归一成 from_user，生成伪造对端键） [2026-12]
+    if self_user.is_empty() {
+        return target;
+    }
     if target != self_user {
         return target;
     }
-    if from_user.is_empty() || from_user == self_user {
+    // WF-CUSTOM: DEF-G-02 护栏——from_user trim 后判空（纯空白串不归一，避免 " " 会话键）；
+    // 归一结果仍借用原 from_user（不改变 id 字节语义） [2026-12]
+    let trimmed = from_user.trim();
+    if trimmed.is_empty() || trimmed == self_user {
         return target;
     }
     from_user

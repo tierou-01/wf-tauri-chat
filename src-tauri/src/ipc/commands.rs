@@ -186,6 +186,9 @@ pub async fn list_conversations(
     Ok(rows.into_iter().map(ConversationRowDto::from).collect())
 }
 
+/// 历史分页单次读取上限（S7：IPC 入参 limit 上限 clamp，防 UI 传入超大值拉爆内存）。
+pub const MAX_PAGE_LIMIT: u32 = 500;
+
 /// list_messages：历史分页（before_seq 为本地 seq 的十进制 string；返回 seq 升序）。
 pub async fn list_messages(
     db: &Db,
@@ -195,6 +198,8 @@ pub async fn list_messages(
     before_seq: Option<String>,
     limit: u32,
 ) -> Result<HistoryPageDto, IpcError> {
+    // WF-CUSTOM: S7 limit clamp ≤500（0 按 1 处理，避免空页误判 has_more） [2026-12]
+    let limit = limit.clamp(1, MAX_PAGE_LIMIT);
     let before = match before_seq {
         Some(raw) => Some(
             raw.parse::<i64>()

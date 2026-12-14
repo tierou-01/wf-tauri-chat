@@ -167,12 +167,11 @@ fn g_ck_empty_target_with_real_self_passthrough() {
     assert_eq!(person_peer(0, "", "peer-a", SELF), "");
 }
 
-/// DEF-G-01 固化：target 空串且 self_user 空串时（"" == ""）会归一为 from_user。
-/// self_user 为空说明登录态未知，理论上不应归一；normalize 层有 skipped 兜底，
-/// convkey 层无护栏。当前行为固化，评审裁定是否加 self_user 非空护栏。
+/// DEF-G-01 已修（Batch G 微修）：self_user 空串时禁止归一——target 空串原样透传，
+/// 不再生成伪造对端键（护栏：self_user 非空才进入归一分支）。
 #[test]
-fn g_ck_empty_target_and_empty_self_normalizes() {
-    assert_eq!(person_peer(0, "", "peer-a", ""), "peer-a");
+fn g_ck_empty_target_and_empty_self_passthrough() {
+    assert_eq!(person_peer(0, "", "peer-a", ""), "");
 }
 
 /// self_user 空串 + target 非空：不归一。
@@ -181,11 +180,12 @@ fn g_ck_empty_self_user_passthrough() {
     assert_eq!(person_peer(0, "peer-a", "peer-b", ""), "peer-a");
 }
 
-/// DEF-G-02 固化：from_user 为纯空白（" "）非空，会归一为空白 target。
-/// R18 护栏只挡空串，不挡空白串；异常报文可能产生 " " 会话。
+/// DEF-G-02 已修（Batch G 微修）：from_user trim 后判空——纯空白串不归一，
+/// 透传 target（不再产生 " " 会话键）。
 #[test]
-fn g_ck_whitespace_from_user_normalizes() {
-    assert_eq!(person_peer(0, SELF, " ", SELF), " ");
+fn g_ck_whitespace_from_user_passthrough() {
+    assert_eq!(person_peer(0, SELF, " ", SELF), SELF);
+    assert_eq!(person_peer(0, SELF, "\t\n", SELF), SELF);
 }
 
 /// unicode 对端 id 正常归一（UTF-8 全链路）。
@@ -493,19 +493,20 @@ async fn g_nm_gap_before_cleared_only_for_person() {
     assert!(group_page[0].gap_before, "群聊 gap_before 必须保留");
 }
 
-/// G-NM-08 DEF-G-04 固化：active_conv 指向 (0,self,line=1)（自聊 line 1）也被清空
-/// ——清空条件只判 type+target，不判 line；自聊会话行本身保留，active 却被清。
+/// G-NM-08 DEF-G-04 已修（Batch G 微修）：active 清空条件补 line 匹配——
+/// (0,self,line=1) 的 active 不再被误清（只有塌会话 (0,self,line=0) 才清）。
 #[tokio::test]
-async fn g_nm_active_self_chat_line1_also_cleared() {
+async fn g_nm_active_self_chat_line1_preserved() {
     let db = open_db().await;
     ingest(&db, stored(1, 0, SELF, SELF, "self-chat", 3, 100)).await;
     ConversationStore::set_active(&db, Some(&ConvKey::new(0, SELF, 1)))
         .await
         .expect("active");
     run_once(&db).await.expect("normalize");
-    assert!(
-        ConversationStore::active(&db).await.expect("active").is_none(),
-        "固化现状：(0,self,line=1) 的 active 被一并清空"
+    assert_eq!(
+        ConversationStore::active(&db).await.expect("active"),
+        Some(ConvKey::new(0, SELF, 1)),
+        "修复后：(0,self,line=1) 的 active 应保留（line 不匹配塌会话键）"
     );
     // 自聊会话行本身保留（对照：会话未丢）
     assert!(
@@ -514,6 +515,21 @@ async fn g_nm_active_self_chat_line1_also_cleared() {
             .expect("get")
             .is_some(),
         "自聊会话行应保留"
+    );
+}
+
+/// G-NM-08b DEF-G-04 正向面：active 指向塌会话 (0,self,line=0) 时仍清空。
+#[tokio::test]
+async fn g_nm_active_self_chat_line0_cleared() {
+    let db = open_db().await;
+    ingest(&db, stored(1, 0, SELF, SELF, "self-chat", 3, 100)).await;
+    ConversationStore::set_active(&db, Some(&ConvKey::new(0, SELF, 0)))
+        .await
+        .expect("active");
+    run_once(&db).await.expect("normalize");
+    assert!(
+        ConversationStore::active(&db).await.expect("active").is_none(),
+        "(0,self,line=0) 塌会话 active 应清空"
     );
 }
 
@@ -1055,6 +1071,8 @@ mod gui_gate {
     use tokio::sync::Mutex as AsyncMutex;
 
     use wf_tauri_chat_lib::config::Config;
+    use wf_tauri_chat_lib::im::clock::FixedClock;
+    use wf_tauri_chat_lib::im::engine::{EngineConfig, ImEngine};
     use wf_tauri_chat_lib::ipc::tauri::{
         AppState, AppStateDto, COMMANDS, ExportReply, LoginReplyDto, ProfileDto,
     };
@@ -1099,6 +1117,9 @@ mod gui_gate {
             cred: StdMutex::new(None),
             self_user: StdMutex::new(Some("SYNTH-user".to_string())),
             data_dir,
+            // G-4：默认非降级、无启动期错误
+            degraded: false,
+            startup_errors: Vec::new(),
         })
     }
 
@@ -1158,6 +1179,50 @@ mod gui_gate {
             .for_each(|result| result.expect("任务不 panic"));
     }
 
+    /// G-1 回归（Batch G 微修）：泵持 engine 锁跨 next_event().await 时，connect 入口
+    /// 「先 abort 旧泵再锁 engine」必须能在有界时间内拿到锁（二次 connect 不挂起）。
+    /// 对照面：未 abort 时锁被泵长期占用（有界超时失败），固化 G-1 表征。
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn g_gui_connect_second_call_no_hang() {
+        let state = test_state(std::env::temp_dir()).await;
+        // 真实 EngineHandle：PushEvent 通道保持打开且无消息 -> next_event 永不返回
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let _keep_tx = tx;
+        let engine = ImEngine::new(
+            super::session(),
+            state.db.clone(),
+            EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(0))),
+        );
+        let handle = engine.spawn(rx);
+        {
+            let mut guard = state.engine.lock().await;
+            *guard = Some(handle);
+        }
+        // 模拟事件泵：持 engine 锁跨 next_event().await
+        let pump_state = state.clone();
+        let pump = tokio::spawn(async move {
+            let mut guard = pump_state.engine.lock().await;
+            if let Some(handle) = guard.as_mut() {
+                let _ = handle.next_event().await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // 对照：未 abort 时锁被泵长期占用（有界超时失败）
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), state.engine.lock())
+                .await
+                .is_err(),
+            "对照：泵持锁跨 await 时 engine.lock 应阻塞（G-1 表征）"
+        );
+        // 处方：connect 入口先 abort 旧泵，再锁 engine
+        pump.abort();
+        let acquired = tokio::time::timeout(Duration::from_secs(2), state.engine.lock()).await;
+        assert!(
+            acquired.is_ok(),
+            "G-1：abort 旧泵后 engine.lock 应在有界时间内完成（二次 connect 不挂起）"
+        );
+    }
+
     /// G-GUI-04 tauri.rs DTO token 泄露面：LoginReplyDto/AppStateDto/ExportReply/
     /// ProfileDto 键集快照无凭据字段；expires_ts 为 string；serde roundtrip。
     #[test]
@@ -1183,11 +1248,16 @@ mod gui_gate {
             version: "0.1.0".into(),
             self_user_id: "SYNTH-user".into(),
             data_dir: "/tmp".into(),
+            // G-4：degraded 标志进 DTO（check-ipc.mjs 两侧同步）
+            degraded: false,
         };
         let json = serde_json::to_value(&app_state).expect("serde");
         let mut keys: Vec<String> = json.as_object().expect("obj").keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, vec!["conn", "data_dir", "self_user_id", "version"]);
+        assert_eq!(
+            keys,
+            vec!["conn", "data_dir", "degraded", "self_user_id", "version"]
+        );
         assert_no_credential_keys(&json, "AppStateDto");
 
         let export = ExportReply {

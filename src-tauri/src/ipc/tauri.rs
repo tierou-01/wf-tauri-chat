@@ -7,7 +7,7 @@
 // 事件桥：engine EngineEvent -> tokio mpsc -> 单一 pump -> app.emit(IpcEvent::name(), payload)；
 // conversation/updated 按 ConvKey 合并、50ms debounce（R19）。
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -72,6 +72,10 @@ pub struct AppState {
     pub cred: StdMutex<Option<Cred>>,
     pub self_user: StdMutex<Option<String>>,
     pub data_dir: PathBuf,
+    /// WF-CUSTOM: G-4 Db::open 失败降级为内存库时为 true（UI 横幅「当前为非持久模式」） [2026-12]
+    pub degraded: bool,
+    /// WF-CUSTOM: G-4/G-6 启动期需上报 UI 的 log/error（已脱敏，只含错误类别，不含路径/内容） [2026-12]
+    pub startup_errors: Vec<String>,
 }
 
 impl AppState {
@@ -83,14 +87,19 @@ impl AppState {
         });
         let data_dir = Db::data_dir().unwrap_or_else(|| PathBuf::from("."));
         let path = data_dir.join(DB_FILE_NAME);
+        // WF-CUSTOM: G-4 降级不再静默——记录 degraded 标志 + 启动期 log/error（setup 阶段 emit） [2026-12]
+        let mut degraded = false;
+        let mut startup_errors: Vec<String> = Vec::new();
         let db = tauri::async_runtime::block_on(async {
             match Db::open(&path).await {
                 Ok(db) => Ok(db),
                 Err(err) => {
-                    eprintln!(
-                        "store open failed: {}",
-                        crate::im::engine::store_error_category(&err)
-                    );
+                    let category = crate::im::engine::store_error_category(&err);
+                    eprintln!("store open failed: {category}");
+                    degraded = true;
+                    startup_errors.push(format!(
+                        "存储打开失败（{category}），已降级为内存库：当前为非持久模式"
+                    ));
                     Db::open_in_memory().await
                 }
             }
@@ -111,10 +120,15 @@ impl AppState {
                 "normalize: messages_updated={} conv_rebuilt={} skipped={}",
                 report.messages_updated, report.conv_rebuilt, report.skipped
             ),
-            Err(err) => eprintln!(
-                "normalize failed: {}",
-                crate::im::engine::store_error_category(&err)
-            ),
+            Err(err) => {
+                // WF-CUSTOM: G-6 gui 入口 normalize 失败不再只 eprintln——上报 log/error 供 UI 提示
+                // （headless 入口维持退出语义，本批不改） [2026-12]
+                let category = crate::im::engine::store_error_category(&err);
+                eprintln!("normalize failed: {category}");
+                startup_errors.push(format!(
+                    "历史会话归一失败（{category}）：未读/会话摘要可能需人工复核"
+                ));
+            }
         }
         Self {
             db,
@@ -125,6 +139,8 @@ impl AppState {
             cred: StdMutex::new(None),
             self_user: StdMutex::new(None),
             data_dir,
+            degraded,
+            startup_errors,
         }
     }
 }
@@ -132,7 +148,17 @@ impl AppState {
 /// 构造 Tauri handler：注册 command + plugin + 事件泵（冻结 §3 签名）。
 pub fn build_handler() -> tauri::Builder<tauri::Wry> {
     let state = Arc::new(AppState::new());
+    // WF-CUSTOM: G-4/G-6 启动期错误在 setup 阶段 emit log/error（AppHandle 此时才可用） [2026-12]
+    let startup_errors = state.startup_errors.clone();
     tauri::Builder::default()
+        .setup(move |app| {
+            for message in &startup_errors {
+                let _ = app
+                    .handle()
+                    .emit(events::LOG_ERROR, LogErrorDto::error(message.clone()));
+            }
+            Ok(())
+        })
         // WF-CUSTOM: DP4 单实例必须第一个注册；二次启动 show + focus 主窗 [M3-T21]
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -193,6 +219,7 @@ async fn app_state(state: State<'_, Arc<AppState>>) -> Result<AppStateDto, IpcEr
         version: env!("CARGO_PKG_VERSION").to_string(),
         self_user_id,
         data_dir: state.data_dir.to_string_lossy().to_string(),
+        degraded: state.degraded,
     })
 }
 
@@ -235,6 +262,15 @@ async fn connect(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<ConnectReply, IpcError> {
+    // WF-CUSTOM: G-1 二次 connect 不挂起——入口先停旧泵（对齐 disconnect「先泵后引擎」顺序）。
+    // 泵持 engine AsyncMutex 跨 next_event().await；abort 使泵 future 被丢弃并释放锁，
+    // 后续 engine.lock() 有界完成，不再无限阻塞 [2026-12]
+    {
+        let mut guard = state.pump.lock().await;
+        if let Some(old) = guard.take() {
+            old.abort();
+        }
+    }
     let cred = {
         let guard = state
             .cred
@@ -274,6 +310,7 @@ async fn connect(
     );
     let handle = engine.spawn(rx);
     {
+        // WF-CUSTOM: G-1 旧 EngineHandle 被替换时 Drop 会 abort 旧引擎任务（重连幂等） [2026-12]
         let mut guard = state.engine.lock().await;
         *guard = Some(handle);
     }
@@ -512,6 +549,10 @@ async fn refresh_profile(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone()
         .unwrap_or_default();
+    // WF-CUSTOM: S1 欠账登记——理想处方是复用 AppState.engine 运行中句柄的 ImEngine
+    // （消除临时 ImEngine::new 造成的双 ProfileCoordinator/TTL 失效）。但 ImEngine::spawn(self)
+    // 消费所有权且 EngineHandle 不暴露 refresh_*，需改 im/engine.rs（写域外）约 12 行 +
+    // 本文件约 8 行；本批按任务书登记欠账，不改写域外文件 [2026-12]
     let engine = ImEngine::new(
         session,
         state.db.clone(),
@@ -539,7 +580,9 @@ async fn export_diagnostics(
     state: State<'_, Arc<AppState>>,
     dir: String,
 ) -> Result<ExportReply, IpcError> {
-    let dir = PathBuf::from(&dir);
+    // WF-CUSTOM: G-7 目录白名单——只允许 data_dir 或用户主目录内的路径，拒绝任意路径
+    // （先对最近存在的祖先做 realpath 校验，避免为任意路径先建目录） [2026-12]
+    let dir = resolve_allowed_dir(&dir, &state.data_dir)?;
     std::fs::create_dir_all(&dir).map_err(|_| IpcError::new("io", "创建目录失败"))?;
     let path = dir.join(format!("wf-diagnostics-{}.json", now_ms()));
     let self_user_id = state
@@ -731,6 +774,8 @@ pub struct AppStateDto {
     pub version: String,
     pub self_user_id: String,
     pub data_dir: String,
+    /// WF-CUSTOM: G-4 非持久模式标志（Db::open 失败降级内存库） [2026-12]
+    pub degraded: bool,
 }
 
 /// login 返回形状（token 不下发；expiresTs 为登录时刻 + 24h）。
@@ -814,6 +859,52 @@ impl ProfileDto {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExportReply {
     pub path: String,
+}
+
+/// WF-CUSTOM: G-7 诊断导出目录白名单校验——请求路径的最近存在祖先 realpath 必须位于
+/// 用户主目录或 data_dir 内；返回原请求路径（未创建），由调用方 create_dir_all [2026-12]
+fn resolve_allowed_dir(raw: &str, data_dir: &Path) -> Result<PathBuf, IpcError> {
+    let requested = PathBuf::from(raw);
+    // 向上找最近存在的祖先（相对路径按当前工作目录解析）
+    let mut probe = if requested.is_absolute() {
+        requested.clone()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&requested))
+            .unwrap_or_else(|_| requested.clone())
+    };
+    let mut existing: Option<PathBuf> = None;
+    loop {
+        if probe.exists() {
+            existing = Some(probe.clone());
+            break;
+        }
+        match probe.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                probe = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let Some(existing) = existing else {
+        return Err(IpcError::new("io", "目录不在允许范围"));
+    };
+    let canonical = std::fs::canonicalize(&existing)
+        .map_err(|_| IpcError::new("io", "目录不在允许范围"))?;
+    let home = dirs::home_dir().and_then(|dir| std::fs::canonicalize(dir).ok());
+    let data = std::fs::canonicalize(data_dir).ok();
+    let allowed = home
+        .as_ref()
+        .map(|home| canonical.starts_with(home))
+        .unwrap_or(false)
+        || data
+            .as_ref()
+            .map(|data| canonical.starts_with(data))
+            .unwrap_or(false);
+    if !allowed {
+        return Err(IpcError::new("io", "目录不在允许范围"));
+    }
+    Ok(requested)
 }
 
 /// 当前毫秒（expiresTs/诊断文件名用）。

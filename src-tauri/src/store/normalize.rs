@@ -228,7 +228,9 @@ pub async fn run_once(db: &Db) -> Result<NormalizeReport, StoreError> {
         rebuilt += 1;
     }
 
-    // ⑤ 若 meta.active_conv_* 指向 (0,self) 则清空
+    // ⑤ 若 meta.active_conv_* 指向 (0,self,line=0) 则清空
+    // WF-CUSTOM: DEF-G-04 清空条件补 line 匹配——只有塌会话 (0,self,line=0) 才清；
+    // (0,self,line=1) 等自聊多 line 的 active 不再被误清 [2026-12]
     let active_type = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
         .bind(META_ACTIVE_CONV_TYPE)
         .fetch_optional(&mut *tx)
@@ -237,7 +239,14 @@ pub async fn run_once(db: &Db) -> Result<NormalizeReport, StoreError> {
         .bind(META_ACTIVE_CONV_TARGET)
         .fetch_optional(&mut *tx)
         .await?;
-    if active_type.as_deref() == Some("0") && active_target.as_deref() == Some(self_user.as_str()) {
+    let active_line = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+        .bind(META_ACTIVE_CONV_LINE)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if active_type.as_deref() == Some("0")
+        && active_target.as_deref() == Some(self_user.as_str())
+        && active_line.as_deref() == Some("0")
+    {
         sqlx::query("DELETE FROM meta WHERE key IN (?, ?, ?)")
             .bind(META_ACTIVE_CONV_TYPE)
             .bind(META_ACTIVE_CONV_TARGET)

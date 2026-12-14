@@ -126,6 +126,8 @@ export interface AppStateDto {
   version: string;
   self_user_id: string;
   data_dir: string;
+  // WF-CUSTOM: G-4 非持久模式标志（Db::open 失败降级内存库时 true） [2026-12]
+  degraded: boolean;
 }
 
 export interface LoginReplyDto {

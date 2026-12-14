@@ -36,7 +36,7 @@ export const useConversationsStore = defineStore("conversations", {
       const unread = await call<UnreadDto>("total_unread");
       this.totalUnread = unread.total;
     },
-    handleUpdated(row: ConversationRowDto) {
+    async handleUpdated(row: ConversationRowDto) {
       const key = keyOf(row);
       const index = this.rows.findIndex((r) => keyOf(r) === key);
       if (index >= 0) {
@@ -44,7 +44,9 @@ export const useConversationsStore = defineStore("conversations", {
       } else {
         this.rows.push(row);
       }
-      this.totalUnread = this.rows.reduce((sum, r) => sum + r.unread, 0);
+      // WF-CUSTOM: S8 totalUnread 统一走 total_unread 命令口径（不再本地求和覆盖，
+      // 避免与后端未读不变式漂移） [2026-12]
+      await this.refreshUnread();
     },
     async markRead(row: ConversationRowDto) {
       // E-OBS-1：只有打开会话才 mark_read（调用点由 Chat.vue 的 openConversation 门控）。

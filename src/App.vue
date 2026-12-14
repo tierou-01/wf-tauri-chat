@@ -34,8 +34,9 @@ onMounted(async () => {
   unlisteners = await listenAll({
     [EVENTS.CONN_STATE]: (payload) =>
       session.handleConnState(payload as ConnStateDto),
+    // WF-CUSTOM: G-2 传入 selfUserId 供自回声判定（from_user == selfUserId） [2026-12]
     [EVENTS.MSG_RECEIVED]: (payload) =>
-      messages.appendReceived(payload as MsgReceivedDto),
+      messages.appendReceived(payload as MsgReceivedDto, session.selfUserId),
     [EVENTS.MSG_STORED]: (payload) =>
       messages.appendStored(payload as StoredMessageDto),
     [EVENTS.MSG_SENT]: (payload) => messages.markSent(payload as MsgSentDto),
@@ -48,9 +49,10 @@ onMounted(async () => {
     [EVENTS.LOG_ERROR]: (payload) => {
       const log = payload as LogErrorDto;
       console.error(log.level, log.message);
-      // 工作区红线：keymismatch/tokenincorrect/logout 强制跳登录页。
+      // WF-CUSTOM: S6 正则仅兜底——主判定仍是 conn/state 的 unauthenticated/kicked
+      // （session.handleConnState）；此处只兜住后端仅发 log/error 的异常路径 [2026-12]
       if (/keymismatch|tokenincorrect|logout/i.test(log.message)) {
-        session.forceLogout();
+        void session.forceLogout();
       }
     },
   });
@@ -80,6 +82,10 @@ async function logout() {
       </button>
       <button v-if="session.loggedIn" class="link" @click="logout">退出</button>
     </header>
+    <!-- WF-CUSTOM: G-4 非持久模式横幅（Db::open 失败降级内存库） [2026-12] -->
+    <div v-if="session.degraded" class="degraded-banner" data-testid="degraded-banner">
+      当前为非持久模式：本地存储打开失败，消息与设置不会保存
+    </div>
     <main class="main">
       <Login v-if="!session.loggedIn" />
       <template v-else>
@@ -123,6 +129,13 @@ async function logout() {
   background: transparent;
   color: #2f6fed;
   cursor: pointer;
+  font-size: 13px;
+}
+.degraded-banner {
+  padding: 8px 16px;
+  background: #fff4e5;
+  color: #8a4b00;
+  border-bottom: 1px solid #f0c48a;
   font-size: 13px;
 }
 .main {
