@@ -81,7 +81,12 @@ fn aes256_iv_is_key_prefix() {
     aes::set_key_len(32).expect("set_key_len(32)");
     let key32 = aes::key_from_user_key(user_key);
     assert_eq!(key32.len(), 32);
-    assert_eq!(&key32[..16], &key32[..16]);
+    // WF-CUSTOM: I-05 删恒真断言，改为 IV 字节 == key 前 16B 的具体 hex 断言 [2026-12]
+    assert_eq!(
+        hex::encode(&key32[..16]),
+        "53594e54482d6b65792d33322d616263",
+        "keyLen=32 时 IV 必须是 key 前 16B 的具体字节"
+    );
     assert_ne!(&key32[..16], &key32[..], "keyLen=32 时 IV 只是 key 前缀");
 
     aes::set_key_len(16).expect("set_key_len(16)");

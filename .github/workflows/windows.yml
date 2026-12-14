@@ -16,6 +16,7 @@ permissions:
 jobs:
   nsis:
     name: nsis
+    # WF-CUSTOM: I-03 runner 固定 windows-latest（GitHub 托管镜像；与 gui.yml 的 ubuntu-24.04 对齐标注） [2026-12]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +40,7 @@ jobs:
 
   msi:
     name: msi (optional)
+    # WF-CUSTOM: I-03 runner 固定 windows-latest（同上，避免 latest 漂移） [2026-12]
     runs-on: windows-latest
     # WF-CUSTOM: MSI 可选产物——WiX 工具链缺失/失败不阻塞 NSIS 主产物 [2026-12]
     continue-on-error: true

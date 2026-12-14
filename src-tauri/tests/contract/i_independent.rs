@@ -72,16 +72,12 @@ fn synth_login(secret: &str) -> LoginResult {
 // 方向 1：keyLen 配置矩阵（WF_AES_KEY_LEN / aesKeyLen / 两入口失败路径）
 // ---------------------------------------------------------------------------
 
-/// WF_AES_KEY_LEN=16/32/缺省/空串/前导零/加号 → 解析口径；0/15/64/24/128/abc/-1/带空白 → fail-fast
+/// WF_AES_KEY_LEN=16/32/缺省/空串 → 解析口径；0/15/64/24/128/abc/-1/带空白/前导零/加号 → fail-fast
+/// （DEF-I-I02：字符串白名单只认 "16"/"32"，不再走 u8 parse 宽容口径）
 #[test]
 fn i1_env_key_len_matrix() {
-    // 合法与缺省口径
-    for (raw, expect) in [
-        ("16", AES_KEY_LEN_128),
-        ("32", AES_KEY_LEN_256),
-        ("016", 16), // u8 parse 宽容口径：前导零接受（行为锁定）
-        ("+16", 16), // u8 parse 宽容口径：显式正号接受（行为锁定）
-    ] {
+    // 合法与缺省口径：DEF-I-I02 改字符串白名单，只认 "16"/"32" 两个字面
+    for (raw, expect) in [("16", AES_KEY_LEN_128), ("32", AES_KEY_LEN_256)] {
         let cfg = Config::load_from(None, &envmap(&[("WF_AES_KEY_LEN", raw)]))
             .unwrap_or_else(|e| panic!("WF_AES_KEY_LEN={raw} 应通过: {e:?}"));
         assert_eq!(cfg.aes_key_len, expect, "WF_AES_KEY_LEN={raw}");
@@ -93,7 +89,10 @@ fn i1_env_key_len_matrix() {
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_128);
 
     // 非法值 fail-fast：错误形状固定为 InvalidEnvNumber{WF_AES_KEY_LEN}
-    for bad in ["0", "15", "64", "24", "128", "abc", "-1", " 16", "16 ", "16.0"] {
+    // DEF-I-I02：+16/016 等 u8 parse 宽容字面也必须拒绝（字符串白名单）
+    for bad in [
+        "0", "15", "64", "24", "128", "abc", "-1", " 16", "16 ", "16.0", "016", "+16",
+    ] {
         let err = Config::load_from(None, &envmap(&[("WF_AES_KEY_LEN", bad)]))
             .expect_err(&format!("WF_AES_KEY_LEN={bad} 应被拒绝"));
         assert!(
@@ -124,9 +123,9 @@ fn i1_file_key_equivalence_and_invalid() {
         assert_eq!(cfg.aes_key_len, expect, "body={body} env={raw:?}");
     }
 
-    // 文件非法数值：0/15/64/255 → InvalidEnvNumber{aesKeyLen}（与 env 同形，key 不同；
-    // 255 是 u8 上界内的越界值，256 起属类型错误走 ParseFile）
-    for bad in ["0", "15", "64", "255"] {
+    // 文件非法数值：DEF-I-I03 以 i64 承接后自校验，0/15/64/255 与越界值
+    // （负数 -1、256、9999）统一走 InvalidEnvNumber{aesKeyLen}，不再误报 ParseFile
+    for bad in ["0", "15", "64", "255", "-1", "256", "9999"] {
         let path = write_config(dir.path(), &format!(r#"{{"aesKeyLen":{bad}}}"#));
         let err = Config::load_from(Some(&path), &HashMap::new())
             .expect_err(&format!("aesKeyLen={bad} 应被拒绝"));
@@ -136,8 +135,8 @@ fn i1_file_key_equivalence_and_invalid() {
         );
     }
 
-    // 文件类型错误：字符串/负数/u8 溢出（256=上界+1、9999）→ ParseFile（serde 反序列化失败）
-    for body in [r#"{"aesKeyLen":"32"}"#, r#"{"aesKeyLen":-1}"#, r#"{"aesKeyLen":256}"#, r#"{"aesKeyLen":9999}"#] {
+    // 文件类型错误：字符串/浮点 → ParseFile（serde 反序列化失败，属类型错误而非越界）
+    for body in [r#"{"aesKeyLen":"32"}"#, r#"{"aesKeyLen":16.5}"#] {
         let path = write_config(dir.path(), body);
         let err = Config::load_from(Some(&path), &HashMap::new())
             .expect_err(&format!("body={body} 应 ParseFile"));
@@ -322,30 +321,41 @@ fn i2_set_key_len_rejects_invalid_keeps_state() {
 fn i2_child_orchestration_controls() {
     let exe = std::env::current_exe().expect("current_exe");
 
-    // ① 正控
+    // ① 正控：子用例真实通过 → 父进程观测 success，且 stdout 含目标用例名与
+    // "1 passed; 0 failed"（I-10/DEF-I-I01：消除 --exact 零匹配假绿）
     let out = Command::new(&exe)
-        .args(["--exact", "i2_child_probe", "--test-threads=1"])
+        .args(["--exact", "i2_child_probe", "--ignored", "--test-threads=1"])
         .env("WF_I_CHILD", "1")
         .output()
         .expect("spawn 正控子进程");
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
-        "正控：子用例应通过。stdout={}",
-        String::from_utf8_lossy(&out.stdout)
+        "正控：子用例应通过。stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("i2_child_probe") && stdout.contains("1 passed; 0 failed"),
+        "正控：父编排必须观测到目标用例真实执行（非零匹配）：stdout={stdout}"
     );
 
     // ② 负控：子用例 panic → 非零退出，父进程必须观测到失败
     let out = Command::new(&exe)
-        .args(["--exact", "i2_child_failing_probe", "--test-threads=1"])
+        .args(["--exact", "i2_child_failing_probe", "--ignored", "--test-threads=1"])
         .env("WF_I_CHILD", "1")
         .output()
         .expect("spawn 负控子进程");
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         !out.status.success(),
-        "负控：子用例失败时父进程必须断言失败（不得误绿）"
+        "负控：子用例失败时父进程必须断言失败（不得误绿）：stdout={stdout}"
+    );
+    assert!(
+        stdout.contains("i2_child_failing_probe") && stdout.contains("1 failed"),
+        "负控：父编排必须观测到目标用例真实执行且失败：stdout={stdout}"
     );
 
-    // ③ 零匹配窗口：不存在的 --exact 名 → exit 0 + "running 0 tests"（假绿窗口固化）
+    // ③ 零匹配窗口：不存在的 --exact 名 → exit 0 + "running 0 tests"；
+    // 父编排断言 stdout 不含 "1 passed; 0 failed"，证明零匹配不会被误判为通过
     let out = Command::new(&exe)
         .args(["--exact", "i2_no_such_test__definitely_missing__", "--test-threads=1"])
         .output()
@@ -359,13 +369,19 @@ fn i2_child_orchestration_controls() {
         stdout.contains("running 0 tests"),
         "零匹配应输出 running 0 tests：{stdout}"
     );
+    assert!(
+        !stdout.contains("1 passed; 0 failed"),
+        "零匹配不得出现 1 passed; 0 failed（父编排据此拒绝假绿）：{stdout}"
+    );
 }
 
 /// 正控子用例：仅在 WF_I_CHILD=1 时真实执行（子进程内独立触碰全局 key_len）
+/// I-10/DEF-I-I01：#[ignore] 子进程专用；无 env 哨兵时 panic 提示须经编排用例运行。
+#[ignore]
 #[test]
 fn i2_child_probe() {
     if std::env::var_os("WF_I_CHILD").is_none() {
-        return;
+        panic!("i2_child_probe 须经编排用例 i2_child_orchestration_controls 运行");
     }
     aes::set_key_len(32).expect("子进程 set 32");
     assert_eq!(aes::key_len(), 32, "子进程内切换应生效");
@@ -373,12 +389,14 @@ fn i2_child_probe() {
 }
 
 /// 负控子用例：仅在 WF_I_CHILD=1 时故意 panic（验证父进程能观测子进程失败）
+/// I-10/DEF-I-I01：#[ignore] 子进程专用；无 env 哨兵时 panic 提示须经编排用例运行。
+#[ignore]
 #[test]
 fn i2_child_failing_probe() {
     if std::env::var_os("WF_I_CHILD").is_none() {
-        return;
+        panic!("i2_child_failing_probe 须经编排用例 i2_child_orchestration_controls 运行");
     }
-    panic!("子进程故意失败：编排负控（正常套件运行时本用例直接返回）");
+    panic!("子进程故意失败：编排负控（正常套件因 #[ignore] 不运行本用例）");
 }
 
 // ---------------------------------------------------------------------------
@@ -518,26 +536,34 @@ fn i4_aes256_rofl_connack_loopback_isolated() {
         return;
     }
     let exe = std::env::current_exe().expect("current_exe");
+    // WF-CUSTOM: I-10/DEF-I-I01 父编排断言 stdout 含目标用例名与 "1 passed; 0 failed"，
+    // 消除 --exact 零匹配仍 exit 0 的假绿窗口 [2026-12]
     let out = Command::new(exe)
-        .args(["--exact", "i4_aes256_rofl_connack_loopback", "--test-threads=1"])
+        .args(["--exact", "i4_aes256_rofl_connack_loopback", "--ignored", "--test-threads=1"])
         .env("WF_I_AES256_CHILD", "1")
         .output()
         .expect("spawn 子进程回环");
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success(),
-        "子进程 AES-256 ROFL/CONNACK 回环失败：stdout={} stderr={}",
-        String::from_utf8_lossy(&out.stdout),
+        "子进程 AES-256 ROFL/CONNACK 回环失败：stdout={stdout} stderr={}",
         String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("i4_aes256_rofl_connack_loopback") && stdout.contains("1 passed; 0 failed"),
+        "父编排必须观测到目标用例真实执行（非零匹配）：stdout={stdout}"
     );
 }
 
 /// keyLen=32 会话：CONNECT password AES-256 → CONNACK 尾包解码一致 → ROFL 被踢（Kicked 事件 +
 /// ConnState::Kicked + 主动断开 + 分发器自行退出）。coder 已覆盖 send MS PUBLISH/PUBACK，
 /// 本用例补 ROFL 与 CONNACK payload 两路径。
+/// I-10/DEF-I-I01：#[ignore] 子进程专用；无 env 哨兵时 panic 提示须经编排用例运行。
+#[ignore]
 #[tokio::test]
 async fn i4_aes256_rofl_connack_loopback() {
     if std::env::var_os("WF_I_AES256_CHILD").is_none() {
-        return;
+        panic!("i4_aes256_rofl_connack_loopback 须经编排用例 i4_aes256_rofl_connack_loopback_isolated 运行");
     }
     let secret = "SYNTH-secret-256-rofl";
     let hour = aes::current_hour();

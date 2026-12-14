@@ -105,6 +105,8 @@ impl AppState {
             Config::default()
         });
         // WF-CUSTOM: T30 AES key 长度开关接通 crypto::aes（默认 16；32 需与服务端 use_aes256 同步） [T30]
+        // WF-CUSTOM: I-15 防御性分支——Config::validate 已保证 aes_key_len ∈ {16,32}，
+        // 此处实际不可达；保留吞错语义（GUI 降级，不 panic） [2026-12]
         if let Err(err) = crate::crypto::aes::set_key_len(cfg.aes_key_len) {
             eprintln!("aes key_len init failed: {err}");
         }
@@ -340,7 +342,8 @@ pub fn build_handler() -> tauri::Builder<tauri::Wry> {
             None,
         ))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        // WF-CUSTOM: I-13 opener 插件未在 UI 使用（Settings 只用 dialog:allow-open），
+        // 移除注册与 capability，缩小权限面；Rust 依赖保留在 gui feature（Cargo.lock 不动） [2026-12]
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             app_state,

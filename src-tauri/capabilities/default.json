@@ -5,10 +5,10 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
     "notification:default",
     "autostart:allow-enable",
     "autostart:allow-disable",
-    "dialog:default"
+    "autostart:allow-is-enabled",
+    "dialog:allow-open"
   ]
 }

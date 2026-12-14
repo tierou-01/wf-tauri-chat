@@ -133,19 +133,32 @@ jobs:
           echo "Transport/Protocol reason redaction: clean"
 
           # 2) 长 hex 串（>=64）疑似密钥；fixtures 为合成密文（已由 gen-golden scanSecrets 覆盖），
-          #    DEFAULT_KEY_HEX 是协议常量（非机密），二者排除
-          hits=$(grep -RInE --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules \
+          #    DEFAULT_KEY_HEX 是协议常量（非机密），二者排除。
+          #    I-06：显式校验 grep 退出码（0=命中 / 1=clean / 其他=fail-closed），
+          #    扫描范围扩 src/ 与根级 package.json、src-tauri/tauri.conf.json。
+          set +e
+          raw=$(grep -RInE --exclude-dir=.git --exclude-dir=target --exclude-dir=node_modules \
             --exclude-dir=fixtures \
             -e '[0-9a-fA-F]{64,}' \
-            src-tauri/src scripts .github | grep -vE 'DEFAULT_KEY_HEX|001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f' || true)
-          if [ -n "$hits" ]; then
-            echo "命中疑似长 hex 密钥串，拒绝："
-            echo "$hits"
+            src-tauri/src scripts .github src package.json src-tauri/tauri.conf.json)
+          ret=$?
+          if [ "$ret" -eq 0 ]; then
+            hits=$(printf '%s\n' "$raw" | grep -vE 'DEFAULT_KEY_HEX|001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f' || true)
+            if [ -n "$hits" ]; then
+              echo "命中疑似长 hex 密钥串，拒绝："
+              echo "$hits"
+              exit 1
+            fi
+          elif [ "$ret" -ne 1 ]; then
+            echo "long hex 扫描失败（exit $ret），fail-closed 拒绝"
             exit 1
           fi
           echo "long hex secret patterns: clean"
       - name: gen-golden scanSecrets + idempotency (--check)
         run: node scripts/gen-golden.mjs --check
+      # WF-CUSTOM: I-02 AES-256 黄金向量生成脚本幂等校验（openssl CLI + python3 cryptography） [2026-12]
+      - name: gen-aes256-vectors idempotency (--check)
+        run: bash scripts/gen-aes256-vectors.sh --check
 
   # WF-CUSTOM: M3-T27/T28 Linux deb+rpm bundle job（与 T27 工具链一致：npm @tauri-apps/cli） [2026-12]
   bundle:

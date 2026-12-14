@@ -172,7 +172,8 @@ fn aes_key_len_env_switch_and_fail_fast() {
         .expect("WF_AES_KEY_LEN=32 应通过");
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_256);
 
-    for bad in ["24", "0", "128", "abc", "-1"] {
+    // WF-CUSTOM: DEF-I-I02 字符串白名单——+16/016 等 u8 parse 宽容字面也必须拒绝 [2026-12]
+    for bad in ["24", "0", "128", "abc", "-1", "+16", "016", " 16", "16 "] {
         let err = Config::load_from(None, &env(&[("WF_AES_KEY_LEN", bad)]))
             .expect_err("非法 WF_AES_KEY_LEN 应被拒绝");
         assert!(
@@ -200,4 +201,19 @@ fn aes_key_len_file_and_env_precedence() {
     let bad = write_config(dir.path(), r#"{"aesKeyLen":24}"#, 0o600);
     let err = Config::load_from(Some(&bad), &HashMap::new()).expect_err("aesKeyLen=24 应被拒绝");
     assert!(matches!(err, ConfigError::InvalidEnvNumber { key: "aesKeyLen" }));
+
+    // WF-CUSTOM: DEF-I-I03 文件值以 i64 承接——负数/256+ 越界统一 InvalidEnvNumber{aesKeyLen}，
+    // 字符串类型错误仍走 ParseFile [2026-12]
+    for body in [r#"{"aesKeyLen":-1}"#, r#"{"aesKeyLen":256}"#, r#"{"aesKeyLen":9999}"#] {
+        let path = write_config(dir.path(), body, 0o600);
+        let err = Config::load_from(Some(&path), &HashMap::new())
+            .expect_err(&format!("{body} 应被拒绝"));
+        assert!(
+            matches!(err, ConfigError::InvalidEnvNumber { key: "aesKeyLen" }),
+            "{body} 应走 InvalidEnvNumber(aesKeyLen)，实际 {err:?}"
+        );
+    }
+    let path = write_config(dir.path(), r#"{"aesKeyLen":"32"}"#, 0o600);
+    let err = Config::load_from(Some(&path), &HashMap::new()).expect_err("字符串应 ParseFile");
+    assert!(matches!(err, ConfigError::ParseFile { .. }));
 }

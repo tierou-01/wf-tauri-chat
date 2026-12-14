@@ -402,19 +402,32 @@ fn aes256_mock_loopback_isolated() {
         return;
     }
     let exe = std::env::current_exe().expect("current_exe");
-    let status = std::process::Command::new(exe)
-        .args(["--exact", "aes256_mock_loopback", "--test-threads=1"])
+    // WF-CUSTOM: I-10/DEF-I-I01 父编排断言子进程 stdout 含目标用例名与
+    // "1 passed; 0 failed"，消除 --exact 零匹配仍 exit 0 的假绿窗口 [2026-12]
+    let out = std::process::Command::new(exe)
+        .args(["--exact", "aes256_mock_loopback", "--ignored", "--test-threads=1"])
         .env("WF_AES256_LOOPBACK_CHILD", "1")
-        .status()
+        .output()
         .expect("spawn child test");
-    assert!(status.success(), "子进程 AES-256 mock 回环失败");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "子进程 AES-256 mock 回环失败：stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("aes256_mock_loopback") && stdout.contains("1 passed; 0 failed"),
+        "父编排必须观测到目标用例真实执行（非零匹配）：stdout={stdout}"
+    );
 }
 
 /// WF-CUSTOM: T30 keyLen=32 会话：CONNECT password AES-256 -> CONNACK -> MS 收发 [T30]
+/// I-10/DEF-I-I01：本用例为子进程专用（#[ignore]），无 env 哨兵时 panic 提示须经编排用例运行。
+#[ignore]
 #[tokio::test]
 async fn aes256_mock_loopback() {
     if std::env::var_os("WF_AES256_LOOPBACK_CHILD").is_none() {
-        return;
+        panic!("aes256_mock_loopback 须经编排用例 aes256_mock_loopback_isolated 运行");
     }
     let secret = "SYNTH-secret-256";
     let token = ImToken {

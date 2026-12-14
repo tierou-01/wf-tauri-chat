@@ -45,7 +45,9 @@ struct FileConfig {
     platform: Option<u8>,
     client_id_prefix: Option<String>,
     /// WF-CUSTOM: AES key 长度（16/32），config.json 字段 aesKeyLen [T30]
-    aes_key_len: Option<u8>,
+    /// DEF-I-I03: 用 i64 承接 JSON Number，越界/非法值统一走 InvalidEnvNumber{aesKeyLen}，
+    /// 避免 u8 反序列化失败被误报为 ParseFile [2026-12]
+    aes_key_len: Option<i64>,
 }
 
 /// 配置错误（错误文案不含任何机密值）
@@ -141,10 +143,12 @@ impl Config {
         }
         if let Some(v) = file_cfg.aes_key_len {
             // WF-CUSTOM: 配置文件里的 aesKeyLen 只接受 16/32，非法值 fail-fast [T30]
-            if v != AES_KEY_LEN_128 && v != AES_KEY_LEN_256 {
+            // WF-CUSTOM: DEF-I-I03 以 i64 承接后自校验，越界（含负数/256+）统一报
+            // InvalidEnvNumber{aesKeyLen}，不再被 serde u8 反序列化误报为 ParseFile [2026-12]
+            if v != AES_KEY_LEN_128 as i64 && v != AES_KEY_LEN_256 as i64 {
                 return Err(ConfigError::InvalidEnvNumber { key: "aesKeyLen" });
             }
-            self.aes_key_len = v;
+            self.aes_key_len = v as u8;
         }
         Ok(())
     }
@@ -171,12 +175,13 @@ impl Config {
         }
         if let Some(v) = env.get("WF_AES_KEY_LEN").filter(|v| !v.is_empty()) {
             // WF-CUSTOM: AES key 长度开关，只接受 16/32；非法值 fail-fast（沿用 InvalidEnvNumber 形状） [T30]
-            let len = v
-                .parse::<u8>()
-                .map_err(|_| ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" })?;
-            if len != AES_KEY_LEN_128 && len != AES_KEY_LEN_256 {
-                return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" });
-            }
+            // WF-CUSTOM: DEF-I-I02 改字符串白名单（=="16"||=="32"），拒绝 +16/016/空白等
+            // u8 parse 宽容字面，避免「看起来是数字」的非法值被静默接受 [2026-12]
+            let len = match v.as_str() {
+                "16" => AES_KEY_LEN_128,
+                "32" => AES_KEY_LEN_256,
+                _ => return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" }),
+            };
             self.aes_key_len = len;
         }
         Ok(())

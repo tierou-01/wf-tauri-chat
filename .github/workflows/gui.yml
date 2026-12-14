@@ -15,7 +15,7 @@ permissions:
 jobs:
   gui-build:
     name: gui-build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: install webkit/gtk system deps
@@ -43,7 +43,7 @@ jobs:
 
   ipc-contract:
     name: ipc-contract
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: setup node
@@ -58,7 +58,7 @@ jobs:
 
   feature-gate:
     name: feature-gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: setup rust (stable)
@@ -67,9 +67,14 @@ jobs:
         working-directory: src-tauri
         run: |
           # WF-CUSTOM: feature 门控断言——default 构建图不得出现 webkit/tauri（gui 才启用） [2026-12]
-          cargo tree -e features > /tmp/tree-default.txt
+          cargo tree -e features > /tmp/tree-default.txt || { echo "cargo tree 失败，fail-closed 拒绝"; exit 1; }
           hits=$(grep -c -E 'webkit|tauri v[0-9]' /tmp/tree-default.txt || true)
           echo "feature-gate hits=$hits"
+          # WF-CUSTOM: I-07 hits 空值/非数字校验，异常 fail-closed（grep 失败时 hits 可能为空） [2026-12]
+          if ! [[ "$hits" =~ ^[0-9]+$ ]]; then
+            echo "feature-gate hits 非法（$hits），fail-closed 拒绝"
+            exit 1
+          fi
           if [ "$hits" -ne 0 ]; then
             echo "default 特性链出现 webkit/tauri，门控失败"
             exit 1
@@ -77,7 +82,7 @@ jobs:
 
   tests:
     name: tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: setup rust (stable)

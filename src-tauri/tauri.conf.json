@@ -45,7 +45,7 @@
         "section": "net",
         "priority": "optional",
         "depends": [
-          "libwebkit2gtk-4.1-0 (>= 2.52)",
+          "libwebkit2gtk-4.1-0 (>= 2.54.3)",
           "libgtk-3-0 (>= 3.24)",
           "libnotify4",
           "libsoup-3.0-0",
@@ -57,7 +57,7 @@
       "rpm": {
         "release": "1",
         "depends": [
-          "webkit2gtk4.1 >= 2.54",
+          "webkit2gtk4.1 >= 2.54.3",
           "gtk3 >= 3.24",
           "libnotify",
           "libsoup3",
