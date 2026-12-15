@@ -143,7 +143,9 @@ jobs:
             src-tauri/src scripts .github src package.json src-tauri/tauri.conf.json)
           ret=$?
           if [ "$ret" -eq 0 ]; then
-            hits=$(printf '%s\n' "$raw" | grep -vE 'DEFAULT_KEY_HEX|001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f' || true)
+            # WF-CUSTOM: 豁免 scripts/oracle/*.mjs 溯源注释头的「上游文件 sha256：」行——文件指纹非机密
+            #   （2026-12-16 oracle 内化引入；仅豁免该前缀行，oracle 目录其余内容仍在扫描范围） [CI 首跑修复]
+            hits=$(printf '%s\n' "$raw" | grep -vE 'DEFAULT_KEY_HEX|001122334455667778797a7b7c7d7e7f3a1f28394f52687971737a7b7c7d7e7f|上游文件 sha256：' || true)
             if [ -n "$hits" ]; then
               echo "命中疑似长 hex 密钥串，拒绝："
               echo "$hits"
