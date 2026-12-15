@@ -1,7 +1,7 @@
 // WF-CUSTOM: M2-T15 资料缓存 TTL/NotFound 占位/NotModified 契约用例（无网络） [M2-T15]
 use wf_tauri_chat_lib::store::db::Db;
 use wf_tauri_chat_lib::store::profile::{
-    GroupProfile, ProfileStore, UserProfile, GROUP_TTL_MS, USER_TTL_MS,
+    GROUP_TTL_MS, GroupProfile, ProfileStore, USER_TTL_MS, UserProfile,
 };
 
 fn user(uid: &str, name: &str, fetched_at: i64) -> UserProfile {
@@ -42,7 +42,10 @@ async fn upsert_and_get_user() {
     ProfileStore::upsert_users(&db, &[user("u1", "name1", 1000)], 1000)
         .await
         .expect("upsert");
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.uid, "u1");
     assert_eq!(stored.name, "name1");
     assert_eq!(stored.display_name, "display-u1");
@@ -62,7 +65,10 @@ async fn upsert_and_get_group() {
     ProfileStore::upsert_groups(&db, &[group("g1", "group1", 1000)], 1000)
         .await
         .expect("upsert");
-    let stored = ProfileStore::get_group(&db, "g1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_group(&db, "g1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.group_id, "g1");
     assert_eq!(stored.name, "group1");
     assert_eq!(stored.owner, "owner");
@@ -97,7 +103,10 @@ async fn not_found_placeholder_ttl_10min() {
     ProfileStore::upsert_users(&db, &[UserProfile::not_found("u1", 1000)], 1000)
         .await
         .expect("upsert");
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert!(stored.not_found);
     assert_eq!(stored.name, "u1", "占位行 name=uid");
     let ids = vec!["u1".to_string()];
@@ -139,7 +148,10 @@ async fn not_modified_touches_only_fetched_at() {
     ProfileStore::upsert_users(&db, &[UserProfile::not_modified("u1")], 2000)
         .await
         .expect("touch");
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.name, "name1", "NotModified 不覆盖缓存字段");
     assert_eq!(stored.display_name, "display-u1");
     assert_eq!(stored.fetched_at, 2000, "NotModified 只刷 fetched_at");
@@ -193,6 +205,16 @@ async fn profile_cache_survives_restart() {
         .expect("upsert");
     drop(db);
     let db = Db::open(&path).await.expect("reopen");
-    assert!(ProfileStore::get_user(&db, "u1").await.expect("get").is_some());
-    assert!(ProfileStore::get_group(&db, "g1").await.expect("get").is_some());
+    assert!(
+        ProfileStore::get_user(&db, "u1")
+            .await
+            .expect("get")
+            .is_some()
+    );
+    assert!(
+        ProfileStore::get_group(&db, "g1")
+            .await
+            .expect("get")
+            .is_some()
+    );
 }

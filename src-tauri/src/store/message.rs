@@ -1,8 +1,8 @@
 // WF-CUSTOM: 消息仓储（幂等入库/分页/状态回填/本地删除/保留期清理） [M2-T12]
 // 幂等权威：messages.message_id UNIQUE + ON CONFLICT(message_id) DO NOTHING；
 // message_id=0（MS 直投透传）不入库；message_id IS NULL（本地占位）可多行共存。
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 
 use crate::store::conversation::ConvKey;
 use crate::store::db::Db;
@@ -155,13 +155,12 @@ impl MessageStore {
             return Err(StoreError::NotFound);
         }
         if let Some(id) = server_id {
-            let conflict = sqlx::query(
-                "SELECT seq FROM messages WHERE message_id = ? AND seq <> ?",
-            )
-            .bind(id as i64)
-            .bind(seq)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let conflict =
+                sqlx::query("SELECT seq FROM messages WHERE message_id = ? AND seq <> ?")
+                    .bind(id as i64)
+                    .bind(seq)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             if conflict.is_some() {
                 // WF-CUSTOM: 幂等权威在 DB UNIQUE——同 id 已有行时删除占位行，避免二次入库 [M2-T12]
                 sqlx::query("DELETE FROM messages WHERE seq = ?")
@@ -221,12 +220,10 @@ impl MessageStore {
 
     /// 保留期清理（D11）：只删 status=Sent 且 local_ts < cutoff 的行；未 ack 行不删。
     pub async fn prune_before(db: &Db, cutoff_ms: i64) -> Result<u64, StoreError> {
-        let result = sqlx::query(
-            "DELETE FROM messages WHERE local_ts < ? AND status = 1",
-        )
-        .bind(cutoff_ms)
-        .execute(db.pool())
-        .await?;
+        let result = sqlx::query("DELETE FROM messages WHERE local_ts < ? AND status = 1")
+            .bind(cutoff_ms)
+            .execute(db.pool())
+            .await?;
         Ok(result.rows_affected())
     }
 

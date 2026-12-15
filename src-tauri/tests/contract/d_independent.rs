@@ -28,7 +28,7 @@ use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::{ConnectAckPayload, Conversation, Message, MessageContent};
 use wf_tauri_chat_lib::store::conversation::ConvKey;
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db};
 use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
@@ -201,7 +201,9 @@ async fn open_expect_err(path: &Path) -> StoreError {
 }
 
 fn seqs_of(page: &[StoredMessage]) -> Vec<i64> {
-    page.iter().map(|message| message.seq.expect("seq")).collect()
+    page.iter()
+        .map(|message| message.seq.expect("seq"))
+        .collect()
 }
 
 // ---------- 方向 1：并发幂等 ----------
@@ -275,24 +277,31 @@ async fn concurrent_placeholder_ack_interleave_converges() {
         // insert 返回 Some（MP 先到）或 None（ack 先到占位已回填）均合法；不允许 SQL 错误
         let _ = insert_result.expect("MP 回灌不应 SQL 错误");
         ack_result.expect("ack 回填不应 SQL 错误");
-        let id_rows: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE message_id = ?")
-                .bind(id as i64)
-                .fetch_one(db.pool())
-                .await
-                .expect("id count");
-        assert_eq!(id_rows, 1, "round {round}: 同 id 最终应恰 1 行（不双行不丢行）");
+        let id_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE message_id = ?")
+            .bind(id as i64)
+            .fetch_one(db.pool())
+            .await
+            .expect("id count");
+        assert_eq!(
+            id_rows, 1,
+            "round {round}: 同 id 最终应恰 1 行（不双行不丢行）"
+        );
         let status: i32 = sqlx::query_scalar("SELECT status FROM messages WHERE message_id = ?")
             .bind(id as i64)
             .fetch_one(db.pool())
             .await
             .expect("status");
-        assert_eq!(status, MsgStatus::Sent.as_i32(), "round {round}: 最终态应为 Sent");
+        assert_eq!(
+            status,
+            MsgStatus::Sent.as_i32(),
+            "round {round}: 最终态应为 Sent"
+        );
     }
-    let null_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE message_id IS NULL")
-        .fetch_one(db.pool())
-        .await
-        .expect("null count");
+    let null_rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE message_id IS NULL")
+            .fetch_one(db.pool())
+            .await
+            .expect("null count");
     assert_eq!(null_rows, 0, "占位行应全部被回填或合并，不得残留");
     assert_eq!(MessageStore::count(&db).await.expect("count"), 10);
 }
@@ -303,21 +312,35 @@ async fn concurrent_placeholder_ack_interleave_converges() {
 #[tokio::test]
 async fn fresh_db_migrates_to_v3() {
     let db = Db::open_in_memory().await.expect("open");
-    assert_eq!(db.schema_version().await.expect("version"), 4, "全新库应迁移到 v4");
+    assert_eq!(
+        db.schema_version().await.expect("version"),
+        4,
+        "全新库应迁移到 v4"
+    );
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
             .fetch_all(db.pool())
             .await
             .expect("versions");
     assert_eq!(versions, vec![1, 2, 3, 4]);
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-    )
-    .fetch_all(db.pool())
-    .await
-    .expect("tables");
-    for expected in ["_wf_migrations", "conversations", "groups", "meta", "messages", "outbox", "users"] {
-        assert!(tables.iter().any(|name| name == expected), "缺表 {expected}");
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .expect("tables");
+    for expected in [
+        "_wf_migrations",
+        "conversations",
+        "groups",
+        "meta",
+        "messages",
+        "outbox",
+        "users",
+    ] {
+        assert!(
+            tables.iter().any(|name| name == expected),
+            "缺表 {expected}"
+        );
     }
     let indexes: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
@@ -351,15 +374,22 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open v3");
     for id in 1..=3u64 {
-        MessageStore::insert(&db, &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     downgrade_to_v1(&db).await;
     db.pool().close().await;
 
     let db2 = Db::open(&path).await.expect("v1 升级打开");
-    assert_eq!(db2.schema_version().await.expect("version"), 4, "v1 库应升级到 v4");
+    assert_eq!(
+        db2.schema_version().await.expect("version"),
+        4,
+        "v1 库应升级到 v4"
+    );
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.1"));
     assert!(backup.exists(), "v1→v3 升级前应生成 wf.db.bak.1");
     #[cfg(unix)]
@@ -372,7 +402,11 @@ async fn v1_db_upgrades_with_backup_and_data_preserved() {
             & 0o777;
         assert_eq!(mode, 0o600, "备份文件应 0600");
     }
-    assert_eq!(MessageStore::count(&db2).await.expect("count"), 3, "升级后数据应保留");
+    assert_eq!(
+        MessageStore::count(&db2).await.expect("count"),
+        3,
+        "升级后数据应保留"
+    );
     let page = MessageStore::page(&db2, ConvKey::new(0, "echo_bot", 0), None, 10)
         .await
         .expect("page");
@@ -412,7 +446,11 @@ async fn tampered_migration_checksum_rejected() {
     db.pool().close().await;
     remove_wal_sidecars(&path);
     let err = open_expect_err(&path).await;
-    assert_eq!(err, StoreError::Migration { version: 1 }, "篡改 v1 后应报 Migration{{version:1}}");
+    assert_eq!(
+        err,
+        StoreError::Migration { version: 1 },
+        "篡改 v1 后应报 Migration{{version:1}}"
+    );
 
     // 还原后可正常打开（证明报错来自 checksum 校验而非文件损坏），再篡改 v2 记录
     std::fs::write(&path, &pristine).expect("restore pristine");
@@ -427,7 +465,11 @@ async fn tampered_migration_checksum_rejected() {
     db.pool().close().await;
     remove_wal_sidecars(&path);
     let err = open_expect_err(&path).await;
-    assert_eq!(err, StoreError::Migration { version: 2 }, "篡改 v2 后应报 Migration{{version:2}}");
+    assert_eq!(
+        err,
+        StoreError::Migration { version: 2 },
+        "篡改 v2 后应报 Migration{{version:2}}"
+    );
 }
 
 /// integrity_check 损坏文件（索引页头破坏，干净完成返回错误行）→ StoreError::Corrupt。
@@ -437,9 +479,12 @@ async fn corrupt_index_page_reports_corrupt() {
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open");
     for id in 1..=3u64 {
-        MessageStore::insert(&db, &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
         .fetch_one(db.pool())
@@ -454,9 +499,18 @@ async fn corrupt_index_page_reports_corrupt() {
     db.pool().close().await;
     remove_wal_sidecars(&path);
     // 破坏索引页头（cell 计数/内容区起点）→ integrity_check 返回错误行且干净完成 → Corrupt 分支
-    corrupt_bytes(&path, (root as usize - 1) * page_size as usize + 4, 40, 0xFF);
+    corrupt_bytes(
+        &path,
+        (root as usize - 1) * page_size as usize + 4,
+        40,
+        0xFF,
+    );
     let err = open_expect_err(&path).await;
-    assert_eq!(err, StoreError::Corrupt, "integrity_check 失败应返回 StoreError::Corrupt");
+    assert_eq!(
+        err,
+        StoreError::Corrupt,
+        "integrity_check 失败应返回 StoreError::Corrupt"
+    );
 }
 
 /// 数据页 b-tree 头破坏 → integrity_check 在 step 阶段抛 SQLITE_CORRUPT(11)。
@@ -468,9 +522,12 @@ async fn corrupt_data_page_open_fails() {
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open");
     for id in 1..=3u64 {
-        MessageStore::insert(&db, &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     let page_size: i64 = sqlx::query_scalar("PRAGMA page_size")
         .fetch_one(db.pool())
@@ -486,7 +543,11 @@ async fn corrupt_data_page_open_fails() {
     remove_wal_sidecars(&path);
     corrupt_bytes(&path, (root as usize - 1) * page_size as usize, 512, 0x00);
     let err = open_expect_err(&path).await;
-    assert_eq!(err, StoreError::Corrupt, "数据页损坏应归一为 StoreError::Corrupt");
+    assert_eq!(
+        err,
+        StoreError::Corrupt,
+        "数据页损坏应归一为 StoreError::Corrupt"
+    );
 }
 
 // ---------- 方向 3：read_head ----------
@@ -507,12 +568,20 @@ async fn read_head_restore_never_regresses_memory() {
     // 恢复后推进并落库
     s2.advance_read_head(150);
     s2.persist_read_head().await.expect("persist");
-    assert_eq!(db.read_head().await.expect("read_head"), 150, "advance 后应落库");
+    assert_eq!(
+        db.read_head().await.expect("read_head"),
+        150,
+        "advance 后应落库"
+    );
     // 回退推进：内存不回退、库值不回退
     s2.advance_read_head(120);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(s2.read_head(), 150, "回退推进不得改变内存游标");
-    assert_eq!(db.read_head().await.expect("read_head"), 150, "回退推进不得回写库值");
+    assert_eq!(
+        db.read_head().await.expect("read_head"),
+        150,
+        "回退推进不得回写库值"
+    );
 }
 
 /// advance 后 best-effort 落库（异步写回，有界轮询等待）。
@@ -546,12 +615,18 @@ async fn read_head_best_effort_when_db_closed() {
     session.attach_store(Arc::clone(&db)).await.expect("attach");
     db.pool().close().await;
     // 关闭后 persist 返回 Err 但不 panic
-    assert!(session.persist_read_head().await.is_err(), "DB 关闭后 persist 应返回 Err");
+    assert!(
+        session.persist_read_head().await.is_err(),
+        "DB 关闭后 persist 应返回 Err"
+    );
     // 关闭后 advance 不 panic（内部 best-effort 落库失败被吞掉），内存游标仍前进
     session.advance_read_head(20);
     assert_eq!(session.read_head(), 20, "内存游标仍应前进");
     // 关闭后重新 attach 返回 Err 不 panic
-    assert!(session.attach_store(Arc::clone(&db)).await.is_err(), "DB 关闭后 attach 应返回 Err");
+    assert!(
+        session.attach_store(Arc::clone(&db)).await.is_err(),
+        "DB 关闭后 attach 应返回 Err"
+    );
     // 给后台 best-effort 任务执行机会；不 panic 即通过
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
@@ -592,7 +667,11 @@ async fn engine_duplicate_second_delivery_single_message_stored() {
         EngineEvent::Duplicate { message_id } => assert_eq!(message_id, 100),
         other => panic!("三次投递仍应 Duplicate: {other:?}"),
     }
-    assert_eq!(MessageStore::count(&db).await.expect("count"), 1, "同 id 三次投递只应 1 行");
+    assert_eq!(
+        MessageStore::count(&db).await.expect("count"),
+        1,
+        "同 id 三次投递只应 1 行"
+    );
     handle.shutdown().await;
 }
 
@@ -623,7 +702,11 @@ async fn engine_direct_message_zero_event_only() {
         EngineEvent::MessageStored { seq, .. } => assert_eq!(seq, None, "第二条直投仍只发事件"),
         other => panic!("第二条直投应只发事件: {other:?}"),
     }
-    assert_eq!(MessageStore::count(&db).await.expect("count"), 0, "直投不得入库");
+    assert_eq!(
+        MessageStore::count(&db).await.expect("count"),
+        0,
+        "直投不得入库"
+    );
     handle.shutdown().await;
 }
 
@@ -667,15 +750,22 @@ async fn engine_shutdown_task_exits_and_channel_closes() {
     )
     .spawn(rx);
 
-    tx.send(PushEvent::State(ConnState::Connected)).expect("send");
+    tx.send(PushEvent::State(ConnState::Connected))
+        .expect("send");
     match next_event(&mut handle).await {
         EngineEvent::State(ConnState::Connected) => {}
         other => panic!("应转发 State 事件: {other:?}"),
     }
     // shutdown().await 返回即任务已退出（内部 await JoinHandle）
     handle.shutdown().await;
-    assert!(handle.next_event().await.is_none(), "shutdown 后事件通道应关闭");
-    assert!(tx.send(PushEvent::State(ConnState::Connected)).is_err(), "shutdown 后发送应失败");
+    assert!(
+        handle.next_event().await.is_none(),
+        "shutdown 后事件通道应关闭"
+    );
+    assert!(
+        tx.send(PushEvent::State(ConnState::Connected)).is_err(),
+        "shutdown 后发送应失败"
+    );
     handle.shutdown().await; // 二次 shutdown 不挂起不 panic
 }
 
@@ -686,9 +776,12 @@ async fn engine_shutdown_task_exits_and_channel_closes() {
 async fn page_desc_limit_reversal_and_cross_page_no_gap() {
     let db = Db::open_in_memory().await.expect("open");
     for id in 1..=7u64 {
-        MessageStore::insert(&db, &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &stored(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     MessageStore::insert(&db, &stored(Some(101), "other", 1, MsgStatus::Sent))
         .await
@@ -696,28 +789,42 @@ async fn page_desc_limit_reversal_and_cross_page_no_gap() {
     let key = ConvKey::new(0, "echo_bot", 0);
 
     // 最新一页：DESC+LIMIT 取 seq 最大的 3 行，反转为升序 [5,6,7]
-    let page = MessageStore::page(&db, key.clone(), None, 3).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), None, 3)
+        .await
+        .expect("page");
     assert_eq!(seqs_of(&page), vec![5, 6, 7], "最新一页应为最大 seq 的升序");
     // 边界 seq：before=5（上一页首行）→ 严格小于 → [2,3,4]，与上一页无重
-    let page = MessageStore::page(&db, key.clone(), Some(5), 3).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), Some(5), 3)
+        .await
+        .expect("page");
     assert_eq!(seqs_of(&page), vec![2, 3, 4]);
     // 不足一页：before=2 → [1]
-    let page = MessageStore::page(&db, key.clone(), Some(2), 3).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), Some(2), 3)
+        .await
+        .expect("page");
     assert_eq!(seqs_of(&page), vec![1]);
     // 耗尽：before=1 → 空
-    let page = MessageStore::page(&db, key.clone(), Some(1), 3).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), Some(1), 3)
+        .await
+        .expect("page");
     assert!(page.is_empty(), "耗尽后应返回空页");
     // before 越过最大 seq → 仍是最新一页
-    let page = MessageStore::page(&db, key.clone(), Some(999), 3).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), Some(999), 3)
+        .await
+        .expect("page");
     assert_eq!(seqs_of(&page), vec![5, 6, 7]);
     // limit > 行数 → 全部行升序
-    let page = MessageStore::page(&db, key.clone(), None, 100).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), None, 100)
+        .await
+        .expect("page");
     assert_eq!(seqs_of(&page), vec![1, 2, 3, 4, 5, 6, 7]);
     // 跨页游走：无重无漏且整体升序
     let mut walked = Vec::new();
     let mut before: Option<i64> = None;
     loop {
-        let page = MessageStore::page(&db, key.clone(), before, 3).await.expect("page");
+        let page = MessageStore::page(&db, key.clone(), before, 3)
+            .await
+            .expect("page");
         if page.is_empty() {
             break;
         }
@@ -729,7 +836,11 @@ async fn page_desc_limit_reversal_and_cross_page_no_gap() {
     assert_eq!(unique.len(), 7, "跨页游走不得重复（无重）");
     let mut sorted = walked;
     sorted.sort_unstable();
-    assert_eq!(sorted, vec![1, 2, 3, 4, 5, 6, 7], "跨页游走应恰好覆盖 seq 1..=7");
+    assert_eq!(
+        sorted,
+        vec![1, 2, 3, 4, 5, 6, 7],
+        "跨页游走应恰好覆盖 seq 1..=7"
+    );
     // 会话隔离：other 会话只有自己那行
     let other = MessageStore::page(&db, ConvKey::new(0, "other", 0), None, 10)
         .await
@@ -771,7 +882,10 @@ async fn prune_before_only_sent_strict_boundary() {
     );
     assert_eq!(MessageStore::prune_before(&db, 0).await.expect("prune"), 0);
     // 越过边界后 Sent@500 可删，Sending/Failed/NULL 占位仍保留
-    assert_eq!(MessageStore::prune_before(&db, 501).await.expect("prune"), 1);
+    assert_eq!(
+        MessageStore::prune_before(&db, 501).await.expect("prune"),
+        1
+    );
     assert_eq!(MessageStore::count(&db).await.expect("count"), 3);
     let null_rows: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE message_id IS NULL")
@@ -793,8 +907,14 @@ async fn delete_local_not_found_and_isolation() {
         .await
         .expect("insert")
         .expect("seq");
-    MessageStore::delete_local(&db, seq_a).await.expect("delete");
-    assert_eq!(MessageStore::count(&db).await.expect("count"), 1, "只删目标行");
+    MessageStore::delete_local(&db, seq_a)
+        .await
+        .expect("delete");
+    assert_eq!(
+        MessageStore::count(&db).await.expect("count"),
+        1,
+        "只删目标行"
+    );
     let remaining = MessageStore::page(&db, ConvKey::new(0, "conv_b", 0), None, 10)
         .await
         .expect("page");
@@ -824,16 +944,14 @@ async fn file_and_dir_permissions_including_backup() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = |p: &Path| {
-            std::fs::metadata(p)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777
-        };
+        let mode = |p: &Path| std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600, "DB 文件应 0600");
         // Db::open 只对「直接父目录」（其 create_dir_all 的目标）设 0700
-        assert_eq!(mode(&dir.path().join("n1").join("n2")), 0o700, "直接父目录应 0700");
+        assert_eq!(
+            mode(&dir.path().join("n1").join("n2")),
+            0o700,
+            "直接父目录应 0700"
+        );
         println!(
             "D-8 观察：更上层 n1 mode={:o}（产品只 chmod 直接父目录；生产数据目录为单级 wf-tauri-chat，行为合理）",
             mode(&dir.path().join("n1"))
@@ -847,13 +965,7 @@ async fn file_and_dir_permissions_including_backup() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = |p: &Path| {
-            std::fs::metadata(p)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777
-        };
+        let mode = |p: &Path| std::fs::metadata(p).expect("metadata").permissions().mode() & 0o777;
         let backup = dir
             .path()
             .join("n1")

@@ -1,9 +1,9 @@
 // WF-CUSTOM: app-server IM token 三段解析（AES 默认 key，明文 "strToken|secret|dbSecret"） [M1-A1]
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 
-use crate::crypto::aes;
 use crate::crypto::CryptoError;
+use crate::crypto::aes;
 
 /// IM token 三段结构；db_secret 缺失时为空串（与服务端一致）。
 ///

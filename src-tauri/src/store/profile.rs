@@ -1,7 +1,7 @@
 // WF-CUSTOM: 资料缓存仓储（users/groups upsert、TTL 过期判定、NotFound 占位） [M2-T15]
 // 边界：本模块只读写缓存表，不发起网络请求；请求编排在 im::profile，写库入口在 im::engine。
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 
 use crate::store::db::Db;
 use crate::store::error::StoreError;

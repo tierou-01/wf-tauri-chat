@@ -1,5 +1,5 @@
 // WF-CUSTOM: M3-T20 单聊会话对端归一纯函数矩阵（收/发/自聊/群聊/聊天室/频道/护栏） [M3-T20]
-use wf_tauri_chat_lib::im::convkey::{person_peer, CONV_TYPE_PERSON};
+use wf_tauri_chat_lib::im::convkey::{CONV_TYPE_PERSON, person_peer};
 
 const SELF: &str = "self-user";
 

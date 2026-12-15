@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
@@ -13,12 +13,12 @@ use wf_tauri_chat_lib::im::auth::LoginResult;
 use wf_tauri_chat_lib::im::clock::FixedClock;
 use wf_tauri_chat_lib::im::engine::{EngineConfig, ImEngine, ProfileBatch};
 use wf_tauri_chat_lib::im::profile::ProfileCoordinator;
-use wf_tauri_chat_lib::im::session::ImSession;
-use wf_tauri_chat_lib::mqtt::client::MqttClient;
-use wf_tauri_chat_lib::mqtt::packet::Packet;
 use wf_tauri_chat_lib::im::profile_msgs::{
     GroupInfo, PullGroupInfoResult, PullUserRequest, PullUserResult, UserInfo, UserResult,
 };
+use wf_tauri_chat_lib::im::session::ImSession;
+use wf_tauri_chat_lib::mqtt::client::MqttClient;
+use wf_tauri_chat_lib::mqtt::packet::Packet;
 use wf_tauri_chat_lib::pb::msgs::ConnectAckPayload;
 use wf_tauri_chat_lib::store::db::Db;
 use wf_tauri_chat_lib::store::profile::{ProfileStore, UserProfile};
@@ -159,9 +159,17 @@ async fn debounce_merges_concurrent_requests() {
     let (first, second) = tokio::join!(first, second);
     first.expect("first request");
     second.expect("second request");
-    assert_eq!(publish_count(&broker, "UPUI"), 1, "200ms 内应合并为一次 UPUI");
+    assert_eq!(
+        publish_count(&broker, "UPUI"),
+        1,
+        "200ms 内应合并为一次 UPUI"
+    );
     let request = decode_request(&broker, "UPUI").expect("request body");
-    let uids: Vec<String> = request.requests.iter().map(|item| item.uid.clone()).collect();
+    let uids: Vec<String> = request
+        .requests
+        .iter()
+        .map(|item| item.uid.clone())
+        .collect();
     assert!(uids.contains(&"u1".to_string()));
     assert!(uids.contains(&"u2".to_string()));
 }
@@ -169,8 +177,12 @@ async fn debounce_merges_concurrent_requests() {
 /// 批量 ≤100：150 个 id 分两片（100 + 50）。
 #[tokio::test]
 async fn batch_limit_100_splits_requests() {
-    let first: Vec<UserResult> = (0..100).map(|index| success_user(&format!("u{index}"))).collect();
-    let second: Vec<UserResult> = (100..150).map(|index| success_user(&format!("u{index}"))).collect();
+    let first: Vec<UserResult> = (0..100)
+        .map(|index| success_user(&format!("u{index}")))
+        .collect();
+    let second: Vec<UserResult> = (100..150)
+        .map(|index| success_user(&format!("u{index}")))
+        .collect();
     let broker = MockBroker::start(BrokerConfig {
         puback_queue_by_topic: [(
             "UPUI".to_string(),
@@ -191,7 +203,11 @@ async fn batch_limit_100_splits_requests() {
     let ids: Vec<String> = (0..150).map(|index| format!("u{index}")).collect();
     let profiles = coordinator.request_users(&ids).await.expect("request");
     assert_eq!(profiles.len(), 150);
-    assert_eq!(publish_count(&broker, "UPUI"), 2, "150 个 id 应分 100+50 两片");
+    assert_eq!(
+        publish_count(&broker, "UPUI"),
+        2,
+        "150 个 id 应分 100+50 两片"
+    );
 }
 
 /// TTL 命中不发请求。
@@ -236,9 +252,12 @@ async fn ttl_hit_does_not_request() {
 #[tokio::test]
 async fn not_found_placeholder_avoids_second_request() {
     let broker = MockBroker::start(BrokerConfig {
-        puback_extra_by_topic: [("UPUI".to_string(), user_response(vec![not_found_user("u1")]))]
-            .into_iter()
-            .collect(),
+        puback_extra_by_topic: [(
+            "UPUI".to_string(),
+            user_response(vec![not_found_user("u1")]),
+        )]
+        .into_iter()
+        .collect(),
         ..BrokerConfig::default()
     })
     .await;
@@ -261,7 +280,10 @@ async fn not_found_placeholder_avoids_second_request() {
     assert_eq!(profiles.len(), 1);
     assert!(profiles[0].not_found);
     engine.apply_profiles(ProfileBatch::Users(profiles)).await;
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert!(stored.not_found);
     assert_eq!(stored.name, "u1");
 
@@ -276,16 +298,23 @@ async fn not_found_placeholder_avoids_second_request() {
         .await
         .expect("request");
     assert!(profiles.is_empty());
-    assert_eq!(publish_count(&broker, "UPUI"), 1, "10min 占位内不应二次请求");
+    assert_eq!(
+        publish_count(&broker, "UPUI"),
+        1,
+        "10min 占位内不应二次请求"
+    );
 }
 
 /// NotModified 只刷 fetched_at。
 #[tokio::test]
 async fn not_modified_only_touches_fetched_at() {
     let broker = MockBroker::start(BrokerConfig {
-        puback_extra_by_topic: [("UPUI".to_string(), user_response(vec![not_modified_user("u1")]))]
-            .into_iter()
-            .collect(),
+        puback_extra_by_topic: [(
+            "UPUI".to_string(),
+            user_response(vec![not_modified_user("u1")]),
+        )]
+        .into_iter()
+        .collect(),
         ..BrokerConfig::default()
     })
     .await;
@@ -313,7 +342,10 @@ async fn not_modified_only_touches_fetched_at() {
     let engine = ImEngine::new(
         Arc::clone(&session),
         Arc::clone(&db),
-        EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000 + 25 * 60 * 60 * 1000))),
+        EngineConfig::new(
+            "SYNTH-user",
+            Arc::new(FixedClock::new(1000 + 25 * 60 * 60 * 1000)),
+        ),
     );
     let coordinator = ProfileCoordinator::new(
         Arc::clone(&session),
@@ -327,7 +359,10 @@ async fn not_modified_only_touches_fetched_at() {
     assert_eq!(profiles.len(), 1);
     assert!(profiles[0].not_modified);
     engine.apply_profiles(ProfileBatch::Users(profiles)).await;
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.name, "cached", "NotModified 不覆盖缓存字段");
     assert_eq!(stored.display_name, "cached-display");
     assert_eq!(stored.fetched_at, 1000 + 25 * 60 * 60 * 1000);
@@ -394,7 +429,10 @@ async fn groups_flow_writes_cache() {
         .expect("request");
     assert_eq!(profiles.len(), 1);
     engine.apply_profiles(ProfileBatch::Groups(profiles)).await;
-    let stored = ProfileStore::get_group(&db, "g1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_group(&db, "g1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.name, "group1");
     assert_eq!(stored.member_count, 5);
     assert_eq!(publish_count(&broker, "GPGI"), 1);
@@ -422,7 +460,10 @@ async fn engine_refresh_users_end_to_end() {
         .await
         .expect("refresh");
     assert_eq!(profiles.len(), 1);
-    let stored = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let stored = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(stored.name, "name-u1");
     assert_eq!(stored.display_name, "display-u1");
     assert_eq!(stored.fetched_at, 1000);

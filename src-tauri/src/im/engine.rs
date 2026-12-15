@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sqlx::Row;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::im::clock::Clock;
@@ -57,6 +57,12 @@ impl EngineConfig {
 }
 
 /// 引擎下游事件（供 IPC/headless 消费）。
+///
+/// WF-CUSTOM: 保留大变体不装箱（clippy::large_enum_variant）——MessageStored 的 message
+/// 是事件流主载荷，Box 化会改变契约用例（tests/contract/engine_ingest.rs、
+/// d_independent.rs 的 `MessageStored { seq, message }` 解构）与 docs/proto-spec.md 固化
+/// 的事件形状，且每条入库消息多一次堆分配；事件为内部类型，不涉及 wire/序列化语义。 [2026-12]
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineEvent {
     /// 消息已入库（seq=None 表示 MS 直投 message_id=0，未入库）
@@ -250,10 +256,7 @@ impl ImEngine {
 
     /// WF-CUSTOM: T18 headless ingest 生产接线——批次入库成功后才推进 read_head；
     /// D-07：入库失败轮次不推进 read_head（失败返回 Err，游标保持，重拉幂等） [M2-T18]
-    pub async fn ingest_pulled(
-        &self,
-        result: PullMessageResult,
-    ) -> Result<usize, StoreError> {
+    pub async fn ingest_pulled(&self, result: PullMessageResult) -> Result<usize, StoreError> {
         let events = self.ingest_batch(&result.messages).await;
         let mut stored = 0usize;
         for event in events {
@@ -271,10 +274,7 @@ impl ImEngine {
     /// 入库单条：message_id=0 只发事件；正常 id 走 DB UNIQUE 幂等；新插入后更新会话/未读。
     async fn ingest_one(&self, message: Message, gap_before: bool) -> Vec<EngineEvent> {
         if message.message_id == 0 {
-            return vec![EngineEvent::MessageStored {
-                seq: None,
-                message,
-            }];
+            return vec![EngineEvent::MessageStored { seq: None, message }];
         }
         let mut stored = self.to_stored(&message, gap_before);
         match MessageStore::insert(&self.db, &stored).await {
@@ -339,10 +339,10 @@ impl ImEngine {
         let target: String = row.try_get("target")?;
         let line: i32 = row.try_get("line")?;
         let key = ConvKey::new(conv_type, &target, line);
-        if let Some(existing) = ConversationStore::get(&self.db, key.clone()).await? {
-            if existing.last_seq >= seq {
-                return Ok(None);
-            }
+        if let Some(existing) = ConversationStore::get(&self.db, key.clone()).await?
+            && existing.last_seq >= seq
+        {
+            return Ok(None);
         }
         let stored = StoredMessage {
             seq: Some(seq),
@@ -443,10 +443,7 @@ impl ImEngine {
     }
 
     /// 拉取并写用户资料（T15；TTL 命中不发请求，批量 ≤100，debounce 200ms）。
-    pub async fn refresh_users(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<UserProfile>, ImError> {
+    pub async fn refresh_users(&self, ids: &[String]) -> Result<Vec<UserProfile>, ImError> {
         let profiles = self.profile_coordinator.request_users(ids).await?;
         let now = self.config.clock.now_ms();
         ProfileStore::upsert_users(&self.db, &profiles, now)
@@ -462,10 +459,7 @@ impl ImEngine {
     }
 
     /// 拉取并写群资料（T15）。
-    pub async fn refresh_groups(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<GroupProfile>, ImError> {
+    pub async fn refresh_groups(&self, ids: &[String]) -> Result<Vec<GroupProfile>, ImError> {
         let profiles = self.profile_coordinator.request_groups(ids).await?;
         let now = self.config.clock.now_ms();
         ProfileStore::upsert_groups(&self.db, &profiles, now)

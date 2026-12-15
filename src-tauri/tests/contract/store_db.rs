@@ -8,7 +8,7 @@ use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::ConnectAckPayload;
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_READ_HEAD};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db, META_READ_HEAD};
 
 /// T10 依赖 spike 冒烟：open_in_memory 跑通迁移。
 #[tokio::test]
@@ -95,12 +95,11 @@ async fn migrate_idempotent() {
         .await
         .expect("migration count");
     assert_eq!(applied, 4);
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
-    )
-    .fetch_all(db.pool())
-    .await
-    .expect("tables");
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .expect("tables");
     assert!(tables.iter().any(|name| name == "messages"));
     assert!(tables.iter().any(|name| name == "conversations"));
     assert!(tables.iter().any(|name| name == "meta"));
@@ -214,7 +213,10 @@ async fn v2_db_upgrades_to_v3_with_backup() {
         .expect("insert pre-upgrade message");
     for table in ["users", "groups", "outbox"] {
         let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
-        sqlx::raw_sql(sql).execute(db.pool()).await.expect("drop profile/outbox table");
+        sqlx::raw_sql(sql)
+            .execute(db.pool())
+            .await
+            .expect("drop profile/outbox table");
     }
     sqlx::query("DELETE FROM _wf_migrations WHERE version IN (3, 4)")
         .execute(db.pool())
@@ -227,18 +229,32 @@ async fn v2_db_upgrades_to_v3_with_backup() {
     db.pool().close().await;
 
     let db = Db::open(&path).await.expect("v2 -> v3 open");
-    assert_eq!(db.schema_version().await.expect("version"), 4, "v2 库应升级到 v4");
+    assert_eq!(
+        db.schema_version().await.expect("version"),
+        4,
+        "v2 库应升级到 v4"
+    );
     let backup = dir.path().join(format!("{DB_FILE_NAME}.bak.2"));
     assert!(backup.exists(), "v2→v3 升级前应生成 wf.db.bak.2");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&backup).expect("backup metadata").permissions().mode() & 0o777;
+        let mode = std::fs::metadata(&backup)
+            .expect("backup metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o600, "备份文件应 0600");
     }
     // 备份含升级前数据（用独立连接读取备份文件）
-    let options = SqliteConnectOptions::new().filename(&backup).create_if_missing(false);
-    let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await.expect("backup connect");
+    let options = SqliteConnectOptions::new()
+        .filename(&backup)
+        .create_if_missing(false);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .expect("backup connect");
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
         .fetch_one(&pool)
         .await
@@ -251,12 +267,11 @@ async fn v2_db_upgrades_to_v3_with_backup() {
         .await
         .expect("count");
     assert_eq!(count, 1, "升级后数据应保留");
-    let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
-    )
-    .fetch_all(db.pool())
-    .await
-    .expect("tables");
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .fetch_all(db.pool())
+            .await
+            .expect("tables");
     assert!(tables.iter().any(|name| name == "users"));
     assert!(tables.iter().any(|name| name == "groups"));
     assert!(db.integrity_check().await.expect("integrity_check"));

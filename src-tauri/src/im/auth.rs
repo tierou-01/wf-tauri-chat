@@ -10,9 +10,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::crypto::aes;
-use crate::crypto::token::{decode_im_token, ImToken};
 use crate::crypto::CryptoError;
+use crate::crypto::aes;
+use crate::crypto::token::{ImToken, decode_im_token};
 use crate::im::clock::{Clock, SystemClock};
 use crate::im::error::{AuthError, ImError};
 use crate::store::cred::Cred;

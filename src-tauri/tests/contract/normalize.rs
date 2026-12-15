@@ -6,7 +6,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
@@ -22,7 +22,7 @@ use wf_tauri_chat_lib::pb::msgs::{
 use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::db::{Db, META_SELF_USER_ID};
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
-use wf_tauri_chat_lib::store::normalize::{run_once, META_CONV_TARGET_NORMALIZED};
+use wf_tauri_chat_lib::store::normalize::{META_CONV_TARGET_NORMALIZED, run_once};
 
 const SELF: &str = "self-user";
 const SECRET: &str = "SYNTH-secret";
@@ -157,7 +157,10 @@ async fn normalize_keeps_self_sent_and_flags() {
     let report = run_once(&db).await.expect("normalize");
     assert_eq!(report.messages_updated, 0, "自发消息 target 已是 peer");
     assert_eq!(report.conv_rebuilt, 1);
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("会话");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("会话");
     assert!(row.top, "top 应保留");
     assert!(row.mute, "mute 应保留");
     assert_eq!(row.read_seq, 1, "read_seq 应保留");
@@ -191,7 +194,9 @@ async fn normalize_second_run_is_noop() {
     assert_eq!(second.messages_updated, 0);
     assert_eq!(second.conv_rebuilt, 0);
     assert_eq!(
-        db.meta_get(META_CONV_TARGET_NORMALIZED).await.expect("meta"),
+        db.meta_get(META_CONV_TARGET_NORMALIZED)
+            .await
+            .expect("meta"),
         Some("1".to_string())
     );
 }
@@ -216,7 +221,10 @@ async fn normalize_clears_collapsed_active() {
         .expect("active");
     run_once(&db).await.expect("normalize");
     assert!(
-        ConversationStore::active(&db).await.expect("active").is_none(),
+        ConversationStore::active(&db)
+            .await
+            .expect("active")
+            .is_none(),
         "active 指向 (0,self) 应清空"
     );
 }
@@ -246,7 +254,10 @@ async fn normalize_recomputes_unread_with_read_seq() {
         .await
         .expect("mark_read");
     run_once(&db).await.expect("normalize");
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("会话");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("会话");
     assert_eq!(row.read_seq, 2);
     assert_eq!(row.unread, 0, "seq<=read_seq 的入向消息不计未读");
     assert_eq!(

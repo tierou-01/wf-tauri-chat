@@ -16,7 +16,10 @@ use wf_tauri_chat_lib::crypto::aes;
 static KEY_LEN_LOCK: Mutex<()> = Mutex::new(());
 
 fn fixture() -> Value {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/aes256/vectors.json");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/aes256/vectors.json"
+    );
     let text = fs::read_to_string(path).expect("读取 tests/fixtures/aes256/vectors.json");
     serde_json::from_str(&text).expect("fixtures 不是合法 JSON")
 }
@@ -32,7 +35,9 @@ fn hex_to_vec(s: &str) -> Vec<u8> {
 /// 双实现对照 + Rust 逐字节一致 + 回环（keyLen=16/32 各覆盖 PKCS7 边界）
 #[test]
 fn aes256_golden_dual_implementation() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     let vectors = fx["vectors"].as_array().expect("vectors");
@@ -43,11 +48,16 @@ fn aes256_golden_dual_implementation() {
         let key_len = v["key_len"].as_u64().expect("key_len") as u8;
         let user_key = v["user_key"].as_str().expect("user_key");
         let plain = hex_to_vec(v["plaintext_hex"].as_str().expect("plaintext_hex"));
-        let c_ssl = v["cipher_hex_openssl"].as_str().expect("cipher_hex_openssl");
+        let c_ssl = v["cipher_hex_openssl"]
+            .as_str()
+            .expect("cipher_hex_openssl");
         let c_py = v["cipher_hex_python"].as_str().expect("cipher_hex_python");
 
         // 双实现必须逐字节一致（生成期已断言，这里再固化一次）
-        assert_eq!(c_ssl, c_py, "向量 {id}: openssl 与 python cryptography 不一致");
+        assert_eq!(
+            c_ssl, c_py,
+            "向量 {id}: openssl 与 python cryptography 不一致"
+        );
 
         aes::set_key_len(key_len).expect("set_key_len");
         let cipher = aes::encrypt(&plain, user_key, hour);
@@ -63,7 +73,11 @@ fn aes256_golden_dual_implementation() {
 
         let back = aes::decrypt(&cipher, user_key, hour, true);
         if plain.is_empty() {
-            assert_eq!(back, Some(Vec::new()), "向量 {id}: 空明文应返回 Some(empty)");
+            assert_eq!(
+                back,
+                Some(Vec::new()),
+                "向量 {id}: 空明文应返回 Some(empty)"
+            );
         } else {
             assert_eq!(back, Some(plain), "向量 {id}: round-trip 失败");
         }
@@ -74,7 +88,9 @@ fn aes256_golden_dual_implementation() {
 /// keyLen=32 时 IV=key[0..16]（≠ 整串 key）；keyLen=16 时 IV==key
 #[test]
 fn aes256_iv_is_key_prefix() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let user_key = "SYNTH-key-32-abcdefghijklmnopqrstu";
 
@@ -105,7 +121,9 @@ fn aes256_iv_is_key_prefix() {
 /// 负向：keyLen=16 密文不能被 keyLen=32 解，反之亦然（互不解密）
 #[test]
 fn aes256_key_len_mismatch_cannot_decrypt() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     let user_key = "SYNTH-key-32-abcdefghijklmnopqrstu";
@@ -134,16 +152,24 @@ fn aes256_key_len_mismatch_cannot_decrypt() {
 /// check_time 跨小时容忍：hour+24 可解，hour+25 拒绝（keyLen=32 同样成立）
 #[test]
 fn aes256_check_time_tolerance() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     let plain = b"hour-boundary-256";
 
     aes::set_key_len(32).expect("set_key_len(32)");
     let cipher = aes::encrypt(plain, "", hour);
-    assert_eq!(aes::decrypt(&cipher, "", hour + 24, true), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&cipher, "", hour + 24, true),
+        Some(plain.to_vec())
+    );
     assert_eq!(aes::decrypt(&cipher, "", hour + 25, true), None);
-    assert_eq!(aes::decrypt(&cipher, "", hour + 25, false), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&cipher, "", hour + 25, false),
+        Some(plain.to_vec())
+    );
 
     aes::set_key_len(16).expect("reset key_len");
 }
@@ -151,7 +177,9 @@ fn aes256_check_time_tolerance() {
 /// keyLen=16 默认路径回归不变：默认 16，且既有 aes.json 向量仍全等
 #[test]
 fn aes128_default_path_unchanged() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     aes::set_key_len(16).expect("set_key_len(16)");
     assert_eq!(aes::key_len(), 16, "默认 keyLen 必须为 16");
 

@@ -4,16 +4,16 @@ mod common;
 
 use std::sync::Arc;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use httpmock::prelude::*;
 use serde_json::json;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{login_pwd_at, LoginResult};
+use wf_tauri_chat_lib::im::auth::{LoginResult, login_pwd_at};
 use wf_tauri_chat_lib::im::clock::{Clock, FixedClock};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
@@ -59,14 +59,11 @@ fn fixed_clock_hour_matches_aes_epoch() {
 async fn session_request_uses_injected_clock() {
     let secret = "SYNTH-secret";
     let broker = MockBroker::start(BrokerConfig {
-        puback_extra_by_topic: [(
-            "UPUI".to_string(),
-            {
-                let mut extra = vec![0x00];
-                extra.extend_from_slice(&aes::encrypt(b"SYNTH-resp", secret, INJECTED_HOUR));
-                extra
-            },
-        )]
+        puback_extra_by_topic: [("UPUI".to_string(), {
+            let mut extra = vec![0x00];
+            extra.extend_from_slice(&aes::encrypt(b"SYNTH-resp", secret, INJECTED_HOUR));
+            extra
+        })]
         .into_iter()
         .collect(),
         ..BrokerConfig::default()

@@ -4,25 +4,25 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, synthetic_token, test_connect_opts};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{build_connect_password_at, LoginResult};
+use wf_tauri_chat_lib::im::auth::{LoginResult, build_connect_password_at};
 use wf_tauri_chat_lib::im::error::{AuthError, ImError};
-use wf_tauri_chat_lib::im::pull::{PullType, SeenLru, SEEN_LRU_CAPACITY};
+use wf_tauri_chat_lib::im::pull::{PullType, SEEN_LRU_CAPACITY, SeenLru};
 use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
-use wf_tauri_chat_lib::im::send::{build_text_message, Sent, PUSH_CONTENT_MAX_CHARS};
+use wf_tauri_chat_lib::im::send::{PUSH_CONTENT_MAX_CHARS, Sent, build_text_message};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::mqtt::client::{
-    reconnect_base_secs, reconnect_delay, ClientEvent, MqttClient, RECONNECT_BACKOFF_SECS,
-    RECONNECT_JITTER_RATIO,
+    ClientEvent, MqttClient, RECONNECT_BACKOFF_SECS, RECONNECT_JITTER_RATIO, reconnect_base_secs,
+    reconnect_delay,
 };
 use wf_tauri_chat_lib::mqtt::packet::Packet;
 use wf_tauri_chat_lib::pb::msgs::{
     ConnectAckPayload, Conversation, Message, MessageContent, NotifyMessage, PullMessageResult,
 };
-use wf_tauri_chat_lib::pb::wire::{read_fields, WIRE_BYTES, WIRE_VARINT};
+use wf_tauri_chat_lib::pb::wire::{WIRE_BYTES, WIRE_VARINT, read_fields};
 
 async fn next_event(client: &mut MqttClient, timeout: Duration) -> Option<ClientEvent> {
     tokio::time::timeout(
@@ -32,9 +32,9 @@ async fn next_event(client: &mut MqttClient, timeout: Duration) -> Option<Client
             .expect("测试未调用 take_events，事件流应存在")
             .recv(),
     )
-        .await
-        .ok()
-        .flatten()
+    .await
+    .ok()
+    .flatten()
 }
 
 async fn wait_frame<F>(broker: &MockBroker, timeout: Duration, pred: F) -> bool
@@ -100,7 +100,10 @@ async fn connect_receives_connack_with_tail() {
     .await;
     let password = vec![0xAA, 0xBB, 0xCC];
     let mut client = MqttClient::new();
-    let ack = client.connect(test_connect_opts(broker.addr(), password.clone())).await.expect("CONNACK code=0 应成功");
+    let ack = client
+        .connect(test_connect_opts(broker.addr(), password.clone()))
+        .await
+        .expect("CONNACK code=0 应成功");
     assert_eq!(ack.code, 0);
     assert_eq!(ack.payload, payload, "CONNACK 尾包必须原样保留");
     let decoded = ConnectAckPayload::decode(&ack.payload).expect("尾包解码");
@@ -134,7 +137,10 @@ async fn connack_code_4_and_5_map_bad_secret() {
         })
         .await;
         let mut client = MqttClient::new();
-        let err = client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect_err("CONNACK 拒绝应失败");
+        let err = client
+            .connect(test_connect_opts(broker.addr(), vec![0x01]))
+            .await
+            .expect_err("CONNACK 拒绝应失败");
         assert_eq!(err, ImError::Auth(AuthError::BadSecret), "code={code}");
     }
 }
@@ -157,7 +163,10 @@ async fn connack_other_codes_map_protocol_or_transport() {
         })
         .await;
         let mut client = MqttClient::new();
-        let err = client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect_err("CONNACK 拒绝应失败");
+        let err = client
+            .connect(test_connect_opts(broker.addr(), vec![0x01]))
+            .await
+            .expect_err("CONNACK 拒绝应失败");
         assert_eq!(err, expected, "code={code}");
     }
 }
@@ -171,7 +180,10 @@ async fn publish_qos1_pairs_puback_extra() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let resp = client.publish("MP", b"req", 1).await.expect("PUBACK");
     assert_eq!(resp.as_ref(), &[0x00, 0xAA, 0xBB]);
 
@@ -194,7 +206,10 @@ async fn publish_qos1_pairs_puback_extra() {
 async fn publish_qos0_returns_empty() {
     let broker = MockBroker::start(BrokerConfig::default()).await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let resp = client.publish("MN", b"x", 0).await.expect("QoS0");
     assert!(resp.is_empty());
     assert_eq!(client.pending_count(), 0);
@@ -245,7 +260,10 @@ async fn keepalive_sends_pingreq_and_resets_on_pingresp() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     tokio::time::sleep(Duration::from_millis(180)).await;
     let pingreqs = broker
         .received_frames()
@@ -287,7 +305,10 @@ async fn half_open_after_two_missing_pingresp_triggers_reconnect() {
         .iter()
         .filter(|p| matches!(p, Packet::PingReq))
         .count();
-    assert!(pingreqs >= 2, "半开判定前应至少发送 2 次 PINGREQ，实际 {pingreqs}");
+    assert!(
+        pingreqs >= 2,
+        "半开判定前应至少发送 2 次 PINGREQ，实际 {pingreqs}"
+    );
 }
 
 /// 服务端直投 PUBLISH（QoS0 明文 protobuf）转发到 events()
@@ -299,7 +320,10 @@ async fn server_publish_forwarded_to_events() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let event = wait_for(&mut client, Duration::from_secs(1), |e| {
         matches!(e, ClientEvent::Publish { .. })
     })
@@ -333,7 +357,10 @@ async fn read_loop_does_not_busy_spin_when_idle() {
 fn reconnect_backoff_sequence() {
     assert_eq!(RECONNECT_BACKOFF_SECS, [1, 2, 4, 8, 16, 30]);
     for attempt in 0..6u32 {
-        assert_eq!(reconnect_base_secs(attempt), RECONNECT_BACKOFF_SECS[attempt as usize]);
+        assert_eq!(
+            reconnect_base_secs(attempt),
+            RECONNECT_BACKOFF_SECS[attempt as usize]
+        );
         let base_ms = reconnect_base_secs(attempt) * 1000;
         let delay_ms = reconnect_delay(attempt).as_millis() as u64;
         let low = (base_ms as f64 * (1.0 - RECONNECT_JITTER_RATIO)) as u64;
@@ -367,14 +394,21 @@ async fn connect_timeout_when_no_connack() {
 async fn disconnect_emits_disconnected() {
     let broker = MockBroker::start(BrokerConfig::default()).await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     client.disconnect().await;
     let event = next_event(&mut client, Duration::from_secs(1)).await;
     assert_eq!(event, Some(ClientEvent::Disconnected));
     assert!(!client.is_connected());
     // WF-CUSTOM: broker 任务与读循环并发调度，用有界等待而非立即断言 [B1]
     assert!(
-        wait_frame(&broker, Duration::from_secs(1), |p| matches!(p, Packet::Disconnect)).await,
+        wait_frame(&broker, Duration::from_secs(1), |p| matches!(
+            p,
+            Packet::Disconnect
+        ))
+        .await,
         "broker 应收到 DISCONNECT"
     );
 }
@@ -405,7 +439,12 @@ fn aes256_mock_loopback_isolated() {
     // WF-CUSTOM: I-10/DEF-I-I01 父编排断言子进程 stdout 含目标用例名与
     // "1 passed; 0 failed"，消除 --exact 零匹配仍 exit 0 的假绿窗口 [2026-12]
     let out = std::process::Command::new(exe)
-        .args(["--exact", "aes256_mock_loopback", "--ignored", "--test-threads=1"])
+        .args([
+            "--exact",
+            "aes256_mock_loopback",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("WF_AES256_LOOPBACK_CHILD", "1")
         .output()
         .expect("spawn child test");
@@ -514,8 +553,8 @@ async fn aes256_mock_loopback() {
             _ => None,
         })
         .expect("broker 应收到 MS PUBLISH");
-    let plain = aes::decrypt(&publish.payload, secret, hour, true)
-        .expect("MS 请求体应可 AES-256 解密");
+    let plain =
+        aes::decrypt(&publish.payload, secret, hour, true).expect("MS 请求体应可 AES-256 解密");
     let message = Message::decode(&plain).expect("MS 请求体解码");
     assert_eq!(message.content.searchable_content, "hello-256");
 
@@ -590,11 +629,7 @@ async fn reconnect_while_alive_keeps_new_state() {
     assert!(!saw_reconnecting, "不得孵出幽灵 reconnect_loop");
     assert_eq!(broker.connect_count(), 2, "不得孵出幽灵 reconnect_loop");
     // B2：Pending 占用 id=1 时新分配跳过 1 -> 2
-    let _ = tokio::time::timeout(
-        Duration::from_millis(200),
-        client.publish("MP2", b"x", 1),
-    )
-    .await;
+    let _ = tokio::time::timeout(Duration::from_millis(200), client.publish("MP2", b"x", 1)).await;
     let ids: Vec<u16> = broker
         .received_frames()
         .iter()
@@ -709,7 +744,11 @@ async fn stale_keepalive_timeout_does_not_kill_new_connection() {
     client.connect(old_opts).await.expect("旧连接 CONNECT");
     // 等到第 2 个 PINGREQ：此时旧 keepalive 已累积 1 次 miss 并处于 wait_resp 窗口
     assert!(
-        wait_frame(&old_broker, Duration::from_secs(2), |p| matches!(p, Packet::PingReq)).await,
+        wait_frame(&old_broker, Duration::from_secs(2), |p| matches!(
+            p,
+            Packet::PingReq
+        ))
+        .await,
         "旧连接应发出首个 PINGREQ"
     );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
@@ -925,7 +964,10 @@ async fn c1_next_push(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<PushEvent>,
     timeout: Duration,
 ) -> Option<PushEvent> {
-    tokio::time::timeout(timeout, rx.recv()).await.ok().flatten()
+    tokio::time::timeout(timeout, rx.recv())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// MN 风暴：并发 3 次 notify（首个拉取在途时注入后两次）合并为 <=2 次 MP。
@@ -964,7 +1006,10 @@ async fn mn_storm_coalesces_to_at_most_two_pulls() {
     broker.publish("MN", &notify);
     broker.publish("MN", &notify);
     let count = c1_wait_mp_count(&broker, 2, Duration::from_secs(2)).await;
-    assert!(count <= 2, "并发 3 次 notify 应合并为 <=2 次 MP，实际 {count}");
+    assert!(
+        count <= 2,
+        "并发 3 次 notify 应合并为 <=2 次 MP，实际 {count}"
+    );
     assert_eq!(count, 2, "首个在途 + pullAgain 续拉应恰好 2 次 MP");
     // 等过 PUBACK 延迟窗口，确认没有第三次 MP（Notify 合并不得留下额外 permit）
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1025,7 +1070,9 @@ async fn pull_again_continues_when_current_less_than_head() {
     let mut ids = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while ids.len() < 2 && tokio::time::Instant::now() < deadline {
-        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+        if let Some(PushEvent::Message(m)) =
+            c1_next_push(&mut push_rx, Duration::from_millis(500)).await
+        {
             ids.push(m.message_id);
         }
     }
@@ -1065,7 +1112,11 @@ async fn read_head_does_not_regress_on_lower_current() {
     })
     .await;
     let session = c1_session(&broker, secret).await;
-    assert_eq!(session.read_head(), 10, "read_head 初值来自 CONNACK msg_head");
+    assert_eq!(
+        session.read_head(),
+        10,
+        "read_head 初值来自 CONNACK msg_head"
+    );
     let pulled = session.pull_messages(PullType::Normal).await.expect("pull");
     assert_eq!(pulled.current, 5);
     assert_eq!(pulled.head, 10);
@@ -1093,7 +1144,9 @@ async fn ms_direct_zero_id_not_deduped_and_duplicate_id_deduped() {
     let mut dup_count = 0usize;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while (zero_count < 2 || dup_count < 1) && tokio::time::Instant::now() < deadline {
-        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+        if let Some(PushEvent::Message(m)) =
+            c1_next_push(&mut push_rx, Duration::from_millis(500)).await
+        {
             if m.message_id == 0 {
                 zero_count += 1;
             } else if m.message_id == 123 {
@@ -1206,7 +1259,11 @@ async fn send_text_golden_encoding_and_ack() {
         .find(|f| f.no == 1 && f.wire == WIRE_BYTES)
         .and_then(|f| f.as_bytes())
         .expect("conversation");
-    let conv_numbers: Vec<u32> = read_fields(conv).expect("Conversation wire").iter().map(|f| f.no).collect();
+    let conv_numbers: Vec<u32> = read_fields(conv)
+        .expect("Conversation wire")
+        .iter()
+        .map(|f| f.no)
+        .collect();
     assert_eq!(conv_numbers, vec![1, 2, 3], "Conversation required 字段号");
     let content = fields
         .iter()
@@ -1215,7 +1272,11 @@ async fn send_text_golden_encoding_and_ack() {
         .expect("content");
     let content_fields = read_fields(content).expect("MessageContent wire");
     let content_numbers: Vec<u32> = content_fields.iter().map(|f| f.no).collect();
-    assert_eq!(content_numbers, vec![1, 2, 3, 8], "MessageContent 字段号（content 留空不上线）");
+    assert_eq!(
+        content_numbers,
+        vec![1, 2, 3, 8],
+        "MessageContent 字段号（content 留空不上线）"
+    );
     assert_eq!(
         content_fields
             .iter()
@@ -1249,7 +1310,10 @@ fn send_text_truncates_push_content_to_60_chars() {
     let message = build_text_message(0, "u1", "me", &text, 0);
     assert_eq!(message.content.searchable_content.len(), 100);
     assert_eq!(message.content.content.len(), 0, "content 留空");
-    assert_eq!(message.content.push_content.chars().count(), PUSH_CONTENT_MAX_CHARS);
+    assert_eq!(
+        message.content.push_content.chars().count(),
+        PUSH_CONTENT_MAX_CHARS
+    );
     assert_eq!(message.content.push_content, "a".repeat(60));
 }
 
@@ -1322,7 +1386,9 @@ async fn send_recv_pull_sequence() {
     let mut received = Vec::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while received.len() < 2 && tokio::time::Instant::now() < deadline {
-        if let Some(PushEvent::Message(m)) = c1_next_push(&mut push_rx, Duration::from_millis(500)).await {
+        if let Some(PushEvent::Message(m)) =
+            c1_next_push(&mut push_rx, Duration::from_millis(500)).await
+        {
             received.push(m);
         }
     }

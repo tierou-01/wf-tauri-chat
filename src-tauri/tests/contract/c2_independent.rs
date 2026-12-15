@@ -32,21 +32,21 @@ use tokio::time::timeout;
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use wf_tauri_chat_lib::crypto::token::ImToken;
 use wf_tauri_chat_lib::im::auth::LoginResult;
-use wf_tauri_chat_lib::im::error::{server_message, AuthError, ImError};
+use wf_tauri_chat_lib::im::error::{AuthError, ImError, server_message};
 use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
 use wf_tauri_chat_lib::im::send::Sent;
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::ipc::commands::{self, IpcError};
 use wf_tauri_chat_lib::ipc::dto::{
-    string_to_u64, u64_to_string, ConnStateDto, ConversationDto, LogErrorDto, MessageContentDto,
-    MsgFailedDto, MsgReceivedDto, MsgSentDto,
+    ConnStateDto, ConversationDto, LogErrorDto, MessageContentDto, MsgFailedDto, MsgReceivedDto,
+    MsgSentDto, string_to_u64, u64_to_string,
 };
 use wf_tauri_chat_lib::ipc::events::{
-    IpcEvent, CONN_STATE, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
+    CONN_STATE, IpcEvent, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
 };
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
@@ -149,11 +149,23 @@ fn d1_u64_string_error_paths_rejected() {
 #[test]
 fn d1_f64_precision_justifies_string_form() {
     let a = TWO_POW_62_PLUS_1;
-    assert_ne!((a as f64) as u64, a, "2^62+1 经 f64 应失真（JS Number 不安全）");
+    assert_ne!(
+        (a as f64) as u64,
+        a,
+        "2^62+1 经 f64 应失真（JS Number 不安全）"
+    );
     let b = TWO_POW_63 + 1;
     assert_ne!((b as f64) as u64, b, "2^63+1 经 f64 应失真");
-    assert_eq!(string_to_u64(&u64_to_string(a)), Some(a), "string 形态应无损");
-    assert_eq!(string_to_u64(&u64_to_string(b)), Some(b), "string 形态应无损");
+    assert_eq!(
+        string_to_u64(&u64_to_string(a)),
+        Some(a),
+        "string 形态应无损"
+    );
+    assert_eq!(
+        string_to_u64(&u64_to_string(b)),
+        Some(b),
+        "string 形态应无损"
+    );
 }
 
 /// ConnStateDto 六态序列化快照（attempt 仅 reconnecting 上线；字段顺序冻结）。
@@ -168,7 +180,10 @@ fn d1_conn_state_dto_six_state_json_snapshot() {
             "{\"state\":\"reconnecting\",\"attempt\":7}",
         ),
         (ConnState::Kicked, "{\"state\":\"kicked\"}"),
-        (ConnState::Unauthenticated, "{\"state\":\"unauthenticated\"}"),
+        (
+            ConnState::Unauthenticated,
+            "{\"state\":\"unauthenticated\"}",
+        ),
     ];
     for (conn, expected) in cases {
         let dto = ConnStateDto::from_conn_state(conn);
@@ -183,9 +198,7 @@ fn d1_conn_state_dto_six_state_json_snapshot() {
         serde_json::to_string(&zero).unwrap(),
         "{\"state\":\"reconnecting\",\"attempt\":0}"
     );
-    let max = ConnStateDto::from_conn_state(ConnState::Reconnecting {
-        attempt: u32::MAX,
-    });
+    let max = ConnStateDto::from_conn_state(ConnState::Reconnecting { attempt: u32::MAX });
     assert_eq!(
         serde_json::to_string(&max).unwrap(),
         "{\"state\":\"reconnecting\",\"attempt\":4294967295}"
@@ -213,11 +226,13 @@ fn d1_conn_state_dto_deserialize_error_paths() {
         "attempt 超 u32 应报错"
     );
     assert!(
-        serde_json::from_str::<ConnStateDto>("{\"state\":\"connected\",\"attempt\":\"3\"}").is_err(),
+        serde_json::from_str::<ConnStateDto>("{\"state\":\"connected\",\"attempt\":\"3\"}")
+            .is_err(),
         "attempt 字符串形态应报错"
     );
     // 合法缺省：attempt 缺省 -> None
-    let dto: ConnStateDto = serde_json::from_str("{\"state\":\"connected\"}").expect("应可反序列化");
+    let dto: ConnStateDto =
+        serde_json::from_str("{\"state\":\"connected\"}").expect("应可反序列化");
     assert_eq!(dto.state, "connected");
     assert_eq!(dto.attempt, None);
 }
@@ -325,7 +340,11 @@ fn d2_ipc_error_maps_every_im_error_variant() {
             "auth",
             "鉴权失败: 密钥不匹配",
         ),
-        (ImError::Auth(AuthError::Kicked), "auth", "鉴权失败: 被踢下线"),
+        (
+            ImError::Auth(AuthError::Kicked),
+            "auth",
+            "鉴权失败: 被踢下线",
+        ),
         (
             ImError::Protocol("SYNTH-p".to_string()),
             "protocol",
@@ -420,7 +439,10 @@ fn d3_legal_full_path_traversal_and_dto_projection() {
         (ConnState::Connected, "{\"state\":\"connected\"}"),
         (ConnState::Kicked, "{\"state\":\"kicked\"}"),
         (ConnState::Disconnected, "{\"state\":\"disconnected\"}"),
-        (ConnState::Unauthenticated, "{\"state\":\"unauthenticated\"}"),
+        (
+            ConnState::Unauthenticated,
+            "{\"state\":\"unauthenticated\"}",
+        ),
     ];
     for (step, expected_json) in legal_path {
         session.set_conn(step);
@@ -461,7 +483,11 @@ async fn d3_dispatcher_rofl_kicked_is_terminal_no_resurrection() {
 
     // 消化建连期首事件（State(Connected)）；无事件也放行，以 session.state() 为准
     let _ = timeout(Duration::from_secs(2), rx.recv()).await;
-    assert_eq!(session.state().conn, ConnState::Connected, "建连后应为 Connected");
+    assert_eq!(
+        session.state().conn,
+        ConnState::Connected,
+        "建连后应为 Connected"
+    );
 
     // ROFL 被踢：Kicked 事件 + 状态 Kicked
     broker.publish("ROFL", b"SYNTH-kick-reason");
@@ -487,8 +513,8 @@ async fn d3_dispatcher_rofl_kicked_is_terminal_no_resurrection() {
 
     // 终态不被复活：无后续事件（尤其不得出现 State(Connected)），状态保持 Kicked
     match timeout(Duration::from_millis(300), rx.recv()).await {
-        Err(_) => {}      // 观察窗口内无事件
-        Ok(None) => {}    // 通道关闭（分发器已退出）
+        Err(_) => {}   // 观察窗口内无事件
+        Ok(None) => {} // 通道关闭（分发器已退出）
         Ok(Some(event)) => panic!("ROFL 终态后不应再有事件: {event:?}"),
     }
     assert_eq!(session.state().conn, ConnState::Kicked, "Kicked 应为终态");
@@ -501,7 +527,10 @@ async fn d3_dispatcher_rofl_kicked_is_terminal_no_resurrection() {
 fn pin_c2_01_set_conn_should_reject_illegal_transitions() {
     let session = synthetic_session();
     // 非法迁移 1：Kicked→Connected 不经重连
-    assert!(session.set_conn(ConnState::Kicked), "Connected→Kicked（ROFL）应被接受");
+    assert!(
+        session.set_conn(ConnState::Kicked),
+        "Connected→Kicked（ROFL）应被接受"
+    );
     assert!(
         !session.set_conn(ConnState::Connected),
         "Kicked→Connected 不经重连应被拒绝（返回 false）"
@@ -633,7 +662,9 @@ fn d4_ipc_event_payload_json_round_trip_all_variants() {
     );
 
     // 反序列化错误路径：未知事件名 / 缺 payload / 缺 event
-    assert!(serde_json::from_str::<IpcEvent>("{\"event\":\"msg/unknown\",\"payload\":{}}").is_err());
+    assert!(
+        serde_json::from_str::<IpcEvent>("{\"event\":\"msg/unknown\",\"payload\":{}}").is_err()
+    );
     assert!(serde_json::from_str::<IpcEvent>("{\"event\":\"msg/sent\"}").is_err());
     assert!(serde_json::from_str::<IpcEvent>("{\"payload\":{}}").is_err());
 }
@@ -725,8 +756,16 @@ fn d5_exit_code_reference_matrix() {
 async fn d5_headless_usage_errors_exit6() {
     let home = tempfile::tempdir().expect("tempdir");
     let no_args = run_headless(home.path(), &[], &[]).await;
-    assert_eq!(no_args.code, 6, "无参数应退出码 6：stderr={}", no_args.stderr);
-    assert!(no_args.stderr.contains("用法"), "应打印用法：{}", no_args.stderr);
+    assert_eq!(
+        no_args.code, 6,
+        "无参数应退出码 6：stderr={}",
+        no_args.stderr
+    );
+    assert!(
+        no_args.stderr.contains("用法"),
+        "应打印用法：{}",
+        no_args.stderr
+    );
     assert!(
         no_args.stderr.contains("退出码"),
         "用法应说明退出码契约：{}",
@@ -761,9 +800,7 @@ async fn resolve_node() -> Option<PathBuf> {
         }
     }
     if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home).join("opt/node-v20.20.2-linux-x64/bin/node"),
-        );
+        candidates.push(PathBuf::from(home).join("opt/node-v20.20.2-linux-x64/bin/node"));
     }
     candidates.push(PathBuf::from("/opt/wf-cli-chat/runtime/node/bin/node"));
     candidates.push(PathBuf::from(
@@ -845,7 +882,11 @@ async fn d6_gen_golden_check_exit0_three_idempotent_lines() {
 async fn d7_headless_no_credentials_exit2_hint_without_leak() {
     let home = tempfile::tempdir().expect("tempdir");
     let run = run_headless(home.path(), &[], &["login"]).await;
-    assert_eq!(run.code, 2, "无凭据 login 应退出码 2：stderr={}", run.stderr);
+    assert_eq!(
+        run.code, 2,
+        "无凭据 login 应退出码 2：stderr={}",
+        run.stderr
+    );
     assert!(
         run.stderr.contains("未提供凭据"),
         "应提示缺凭据：{}",

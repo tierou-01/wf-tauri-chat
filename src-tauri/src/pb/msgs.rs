@@ -7,20 +7,24 @@
 //   PullMessageResult{current=2,head=3} 2 个 required
 //   NotifyMessage{type=1,head=2} 2 个 required
 //   ConnectAckPayload 全 optional
-use crate::pb::wire::{read_fields, Field, Writer, WIRE_BYTES, WIRE_VARINT};
 use crate::pb::PbError;
+use crate::pb::wire::{Field, WIRE_BYTES, WIRE_VARINT, Writer, read_fields};
 
 // WF-CUSTOM: first() 增加 wire type 过滤，字段号+wire type 双匹配，避免同号异 wire type 取错值 [F5]
-fn first<'a>(fields: &'a [Field], no: u32, wire: u8) -> Option<&'a Field> {
+fn first(fields: &[Field], no: u32, wire: u8) -> Option<&Field> {
     fields.iter().find(|f| f.no == no && f.wire == wire)
 }
 
 fn varint_of(fields: &[Field], no: u32) -> u64 {
-    first(fields, no, WIRE_VARINT).and_then(|f| f.as_varint()).unwrap_or(0)
+    first(fields, no, WIRE_VARINT)
+        .and_then(|f| f.as_varint())
+        .unwrap_or(0)
 }
 
 fn str_of(fields: &[Field], no: u32) -> String {
-    first(fields, no, WIRE_BYTES).and_then(|f| f.as_str()).unwrap_or_default()
+    first(fields, no, WIRE_BYTES)
+        .and_then(|f| f.as_str())
+        .unwrap_or_default()
 }
 
 fn subs(fields: &[Field], no: u32) -> Vec<Vec<u8>> {
@@ -120,7 +124,9 @@ impl MessageContent {
             searchable_content: str_of(&f, 2),
             push_content: str_of(&f, 3),
             content: str_of(&f, 4),
-            data: first(&f, 5, WIRE_BYTES).and_then(|x| x.as_bytes()).map(|b| b.to_vec()),
+            data: first(&f, 5, WIRE_BYTES)
+                .and_then(|x| x.as_bytes())
+                .map(|b| b.to_vec()),
             media_type: varint_of(&f, 6) as i32,
             remote_media_url: str_of(&f, 7),
             persist_flag: varint_of(&f, 8) as i32,

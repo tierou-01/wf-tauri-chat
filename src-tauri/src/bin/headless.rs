@@ -20,7 +20,7 @@ use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::cred::Cred;
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_GAP_EVENTS};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db, META_GAP_EVENTS};
 use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::MessageStore;
 use wf_tauri_chat_lib::store::normalize;
@@ -148,10 +148,10 @@ fn load_cred() -> Option<Cred> {
     if let (Ok(mobile), Ok(password)) = (
         std::env::var("WF_TEST_MOBILE"),
         std::env::var("WF_TEST_PASSWORD"),
-    ) {
-        if !mobile.is_empty() && !password.is_empty() {
-            return Some(Cred::new(mobile, password, client_id()));
-        }
+    ) && !mobile.is_empty()
+        && !password.is_empty()
+    {
+        return Some(Cred::new(mobile, password, client_id()));
     }
     let path = std::env::var("WF_TEST_CRED_FILE")
         .ok()
@@ -189,9 +189,7 @@ fn load_cred() -> Option<Cred> {
         }
     }
     match (mobile, password) {
-        (Some(m), Some(p)) if !m.is_empty() && !p.is_empty() => {
-            Some(Cred::new(m, p, client_id()))
-        }
+        (Some(m), Some(p)) if !m.is_empty() && !p.is_empty() => Some(Cred::new(m, p, client_id())),
         _ => None,
     }
 }
@@ -245,12 +243,10 @@ async fn open_db() -> Result<Arc<Db>, u8> {
 
 /// login：app-server /login_pwd（token 不下发 IPC，只打印 userId/userName）。
 async fn cmd_login(cfg: &Config, cred: &Cred) -> Result<(), u8> {
-    let login = login_pwd(cfg, cred)
-        .await
-        .map_err(|err| {
-            eprintln!("login failed: {err}");
-            exit_code(&err)
-        })?;
+    let login = login_pwd(cfg, cred).await.map_err(|err| {
+        eprintln!("login failed: {err}");
+        exit_code(&err)
+    })?;
     println!(
         "login ok: user_id={} user_name={}",
         login.user_id, login.user_name
@@ -394,12 +390,10 @@ async fn cmd_history() -> Result<(), u8> {
 /// unread：全部会话未读和（A3：total_unread == Σ unread）。
 async fn cmd_unread() -> Result<(), u8> {
     let db = open_db().await?;
-    let total = ConversationStore::total_unread(&db)
-        .await
-        .map_err(|err| {
-            eprintln!("unread failed: {}", store_category(&err));
-            EXIT_STORE
-        })?;
+    let total = ConversationStore::total_unread(&db).await.map_err(|err| {
+        eprintln!("unread failed: {}", store_category(&err));
+        EXIT_STORE
+    })?;
     println!("unread ok: total={total}");
     Ok(())
 }

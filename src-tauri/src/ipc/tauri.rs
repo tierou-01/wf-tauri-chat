@@ -34,17 +34,15 @@ use crate::ipc::commands::{self, ConnectReply, IpcError, SendTextArgs, SendTextR
 use crate::ipc::diagnostics::{self, DiagnosticsInput};
 use crate::pb::msgs::Message;
 // WF-CUSTOM: T23 桌面集成 trait 与平台实现（托盘/通知/自启/缓存/诊断） [2026-12]
-use crate::platform::DesktopIntegration;
 use crate::ipc::dto::{
     ConnStateDto, ConversationDto, ConversationRowDto, HistoryPageDto, LogErrorDto,
     MessageContentDto, MsgReceivedDto, ProfileUpdatedDto, StoredMessageDto, UnreadDto,
 };
 use crate::ipc::events::{self, IpcEvent};
+use crate::platform::DesktopIntegration;
 use crate::store::conversation::{ConvKey, ConversationStore};
 use crate::store::cred::Cred;
-use crate::store::db::{
-    Db, DB_FILE_NAME, META_DESKTOP_AUTOSTART, META_DIAGNOSTICS_LAST_EXPORT,
-};
+use crate::store::db::{DB_FILE_NAME, Db, META_DESKTOP_AUTOSTART, META_DIAGNOSTICS_LAST_EXPORT};
 use crate::store::normalize;
 use crate::store::profile::{GroupProfile, ProfileStore, UserProfile};
 
@@ -185,7 +183,9 @@ fn platform_for_this_os() -> Arc<dyn DesktopIntegration> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        Arc::new(crate::platform::stub::StubPlatform::new(std::env::temp_dir()))
+        Arc::new(crate::platform::stub::StubPlatform::new(
+            std::env::temp_dir(),
+        ))
     }
 }
 
@@ -317,10 +317,7 @@ pub fn build_handler() -> tauri::Builder<tauri::Wry> {
             let _ = tauri::async_runtime::block_on(async {
                 setup_state
                     .db
-                    .meta_set(
-                        META_DESKTOP_AUTOSTART,
-                        if enabled { "1" } else { "0" },
-                    )
+                    .meta_set(META_DESKTOP_AUTOSTART, if enabled { "1" } else { "0" })
                     .await
             });
             Ok(())
@@ -376,10 +373,7 @@ async fn app_state(
     let enabled = app.autolaunch().is_enabled().unwrap_or(false);
     let _ = state
         .db
-        .meta_set(
-            META_DESKTOP_AUTOSTART,
-            if enabled { "1" } else { "0" },
-        )
+        .meta_set(META_DESKTOP_AUTOSTART, if enabled { "1" } else { "0" })
         .await;
     let conn = {
         let guard = state
@@ -628,18 +622,15 @@ async fn list_messages(
     before_seq: Option<String>,
     limit: u32,
 ) -> Result<HistoryPageDto, IpcError> {
-    let page = commands::list_messages(
-        &state.db,
-        conv_type,
-        &target,
-        line,
-        before_seq,
-        limit,
-    )
-    .await?;
+    let page =
+        commands::list_messages(&state.db, conv_type, &target, line, before_seq, limit).await?;
     log::info!(
         "ipc list_messages conv={}:{}:{} count={} has_more={}",
-        conv_type, target, line, page.messages.len(), page.has_more
+        conv_type,
+        target,
+        line,
+        page.messages.len(),
+        page.has_more
     );
     Ok(page)
 }
@@ -656,7 +647,10 @@ async fn mark_read(
     commands::mark_read(&state.db, conv_type, &target, line, read_seq.clone()).await?;
     log::info!(
         "ipc mark_read conv={}:{}:{} read_seq={}",
-        conv_type, target, line, read_seq
+        conv_type,
+        target,
+        line,
+        read_seq
     );
     Ok(())
 }
@@ -670,9 +664,7 @@ async fn set_active(
     line: Option<i32>,
 ) -> Result<(), IpcError> {
     let key = match (conv_type, target, line) {
-        (Some(conv_type), Some(target), Some(line)) => {
-            Some(ConvKey::new(conv_type, target, line))
-        }
+        (Some(conv_type), Some(target), Some(line)) => Some(ConvKey::new(conv_type, target, line)),
         _ => None,
     };
     ConversationStore::set_active(&state.db, key.as_ref())
@@ -750,10 +742,7 @@ async fn refresh_profile(
     };
     let kind = kind.unwrap_or_else(|| "user".to_string());
     if kind == "group" {
-        let profiles = engine
-            .refresh_groups(&ids)
-            .await
-            .map_err(IpcError::from)?;
+        let profiles = engine.refresh_groups(&ids).await.map_err(IpcError::from)?;
         let refreshed: Vec<String> = profiles
             .iter()
             .filter(|profile| !profile.group_id.is_empty())
@@ -768,10 +757,7 @@ async fn refresh_profile(
         );
         Ok(profiles.into_iter().map(ProfileDto::from_group).collect())
     } else {
-        let profiles = engine
-            .refresh_users(&ids)
-            .await
-            .map_err(IpcError::from)?;
+        let profiles = engine.refresh_users(&ids).await.map_err(IpcError::from)?;
         let refreshed: Vec<String> = profiles
             .iter()
             .filter(|profile| !profile.uid.is_empty())
@@ -940,7 +926,11 @@ async fn notify_if_needed(app: &AppHandle, state: &Arc<AppState>, message: &Mess
         &self_user,
     )
     .to_string();
-    let key = ConvKey::new(message.conversation.r#type, target, message.conversation.line);
+    let key = ConvKey::new(
+        message.conversation.r#type,
+        target,
+        message.conversation.line,
+    );
     let row = ConversationStore::get(&state.db, key.clone())
         .await
         .ok()
@@ -1064,9 +1054,7 @@ fn emit_ipc(app: &AppHandle, event: IpcEvent) {
         IpcEvent::MsgSent(payload) => app.emit(events::MSG_SENT, payload),
         IpcEvent::MsgFailed(payload) => app.emit(events::MSG_FAILED, payload),
         IpcEvent::LogError(payload) => app.emit(events::LOG_ERROR, payload),
-        IpcEvent::ConversationUpdated(payload) => {
-            app.emit(events::CONVERSATION_UPDATED, payload)
-        }
+        IpcEvent::ConversationUpdated(payload) => app.emit(events::CONVERSATION_UPDATED, payload),
         IpcEvent::MsgStored(payload) => app.emit(events::MSG_STORED, payload),
         IpcEvent::ProfileUpdated(payload) => app.emit(events::PROFILE_UPDATED, payload),
     };
@@ -1197,8 +1185,8 @@ fn resolve_allowed_dir(raw: &str, data_dir: &Path) -> Result<PathBuf, IpcError> 
     let Some(existing) = existing else {
         return Err(IpcError::new("io", "目录不在允许范围"));
     };
-    let canonical = std::fs::canonicalize(&existing)
-        .map_err(|_| IpcError::new("io", "目录不在允许范围"))?;
+    let canonical =
+        std::fs::canonicalize(&existing).map_err(|_| IpcError::new("io", "目录不在允许范围"))?;
     let home = dirs::home_dir().and_then(|dir| std::fs::canonicalize(dir).ok());
     let data = std::fs::canonicalize(data_dir).ok();
     let allowed = home

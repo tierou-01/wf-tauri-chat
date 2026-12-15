@@ -3,7 +3,7 @@ use std::fs;
 use std::sync::Mutex;
 
 use serde_json::Value;
-use wf_tauri_chat_lib::crypto::{aes, token, CryptoError};
+use wf_tauri_chat_lib::crypto::{CryptoError, aes, token};
 
 /// key_len 是进程级全局状态，用例串行执行避免互相污染
 static KEY_LEN_LOCK: Mutex<()> = Mutex::new(());
@@ -34,7 +34,9 @@ fn vector<'a>(fx: &'a Value, id: &str) -> &'a Value {
 /// V1：user_key 为空串 -> 内置默认 key 前 16B，密文与 node 输出全等
 #[test]
 fn v1_default_key() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     let default_key = hex_to_vec(fx["default_key_hex"].as_str().expect("default_key_hex"));
@@ -45,14 +47,19 @@ fn v1_default_key() {
     let v = vector(&fx, "v1_default_key");
     let plain = hex_to_vec(v["plaintext_hex"].as_str().expect("plaintext_hex"));
     let cipher = aes::encrypt(&plain, "", hour);
-    assert_eq!(hex::encode(&cipher), v["cipher_hex"].as_str().expect("cipher_hex"));
+    assert_eq!(
+        hex::encode(&cipher),
+        v["cipher_hex"].as_str().expect("cipher_hex")
+    );
     assert_eq!(aes::decrypt(&cipher, "", hour, true), Some(plain));
 }
 
 /// V2：key_from_user_key 取前 N 个 char 的低位字节（U+4E2D & 0xff = 0x2d），不足补 0
 #[test]
 fn v2_cjk_low_byte() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
 
@@ -67,14 +74,19 @@ fn v2_cjk_low_byte() {
     let v = vector(&fx, "v2_cjk_low_byte");
     let plain = hex_to_vec(v["plaintext_hex"].as_str().expect("plaintext_hex"));
     let cipher = aes::encrypt(&plain, "中文key", hour);
-    assert_eq!(hex::encode(&cipher), v["cipher_hex"].as_str().expect("cipher_hex"));
+    assert_eq!(
+        hex::encode(&cipher),
+        v["cipher_hex"].as_str().expect("cipher_hex")
+    );
     assert_eq!(aes::decrypt(&cipher, "中文key", hour, true), Some(plain));
 }
 
 /// V3：key_len=32 -> AES-256-CBC（IV 取 key 前 16B，对齐 im-server AES.java）
 #[test]
 fn v3_aes256() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     let user_key = "abcdefghijklmnopqrstuvwxyz012345";
@@ -86,17 +98,25 @@ fn v3_aes256() {
     let v = vector(&fx, "v3_aes256");
     let plain = hex_to_vec(v["plaintext_hex"].as_str().expect("plaintext_hex"));
     let cipher = aes::encrypt(&plain, user_key, hour);
-    assert_eq!(hex::encode(&cipher), v["cipher_hex"].as_str().expect("cipher_hex"));
+    assert_eq!(
+        hex::encode(&cipher),
+        v["cipher_hex"].as_str().expect("cipher_hex")
+    );
     assert_eq!(aes::decrypt(&cipher, user_key, hour, true), Some(plain));
 
     aes::set_key_len(16).expect("reset key_len");
-    assert!(matches!(aes::set_key_len(24), Err(CryptoError::InvalidKeyLen(24))));
+    assert!(matches!(
+        aes::set_key_len(24),
+        Err(CryptoError::InvalidKeyLen(24))
+    ));
 }
 
 /// V4：空明文 -> 仅 4B hour 前缀 + 16B 密文；解密 4B 空载荷返回 Some(vec![])（合法空报文）
 #[test]
 fn v4_empty_plain() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     aes::set_key_len(16).expect("set_key_len(16)");
@@ -105,30 +125,44 @@ fn v4_empty_plain() {
     // 明文只有 4B hour 前缀，PKCS7 补齐到 16B -> 密文恰为 1 个块
     assert_eq!(cipher.len(), 16, "仅 4B 前缀 + 16B 密文");
     let v = vector(&fx, "v4_empty_plain");
-    assert_eq!(hex::encode(&cipher), v["cipher_hex"].as_str().expect("cipher_hex"));
+    assert_eq!(
+        hex::encode(&cipher),
+        v["cipher_hex"].as_str().expect("cipher_hex")
+    );
     assert_eq!(aes::decrypt(&cipher, "", hour, true), Some(Vec::new()));
 }
 
 /// V5：hour 差 24 -> Some / 25 -> None；padding 错、长度非法 -> None；4B 空载荷 -> Some(empty)
 #[test]
 fn v5_hour_boundary_and_padding() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     aes::set_key_len(16).expect("set_key_len(16)");
 
     let plain = b"hour-boundary";
     let cipher = aes::encrypt(plain, "", hour);
-    assert_eq!(aes::decrypt(&cipher, "", hour + 24, true), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&cipher, "", hour + 24, true),
+        Some(plain.to_vec())
+    );
     assert_eq!(aes::decrypt(&cipher, "", hour + 25, true), None);
-    assert_eq!(aes::decrypt(&cipher, "", hour + 25, false), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&cipher, "", hour + 25, false),
+        Some(plain.to_vec())
+    );
 
     let mut bad_padding = cipher.clone();
     let last = bad_padding.len() - 1;
     bad_padding[last] ^= 0xff;
     assert_eq!(aes::decrypt(&bad_padding, "", hour, true), None);
 
-    assert_eq!(aes::decrypt(&cipher[..cipher.len() - 1], "", hour, true), None);
+    assert_eq!(
+        aes::decrypt(&cipher[..cipher.len() - 1], "", hour, true),
+        None
+    );
     assert_eq!(aes::decrypt(&[], "", hour, true), None);
     assert_eq!(
         aes::decrypt(&aes::encrypt(&[], "", hour), "", hour, true),
@@ -140,12 +174,16 @@ fn v5_hour_boundary_and_padding() {
 /// V6：合成 token 三段解析；缺 db_secret -> 空串；段数 < 2 -> Err；过期/非法 base64 -> Err
 #[test]
 fn v6_token_three_segments() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
     aes::set_key_len(16).expect("set_key_len(16)");
 
-    let full = fx["tokens"]["full"]["b64"].as_str().expect("tokens.full.b64");
+    let full = fx["tokens"]["full"]["b64"]
+        .as_str()
+        .expect("tokens.full.b64");
     let parsed = token::decode_im_token(full, hour).expect("三段 token 应解析成功");
     assert_eq!(parsed.str_token, "SYNTH-strToken-0001");
     assert_eq!(parsed.secret, "SYNTH-secret-0001");
@@ -184,16 +222,27 @@ fn token_debug_redacts_secrets() {
         db_secret: "SYNTH-dbSecret-0001".to_string(),
     };
     let dbg = format!("{token:?}");
-    assert!(dbg.contains("SYNTH-..."), "str_token 只显示前 6 字符: {dbg}");
-    assert!(!dbg.contains("SYNTH-secret-0001"), "secret 不得出现在 Debug: {dbg}");
-    assert!(!dbg.contains("SYNTH-dbSecret-0001"), "db_secret 不得出现在 Debug: {dbg}");
+    assert!(
+        dbg.contains("SYNTH-..."),
+        "str_token 只显示前 6 字符: {dbg}"
+    );
+    assert!(
+        !dbg.contains("SYNTH-secret-0001"),
+        "secret 不得出现在 Debug: {dbg}"
+    );
+    assert!(
+        !dbg.contains("SYNTH-dbSecret-0001"),
+        "db_secret 不得出现在 Debug: {dbg}"
+    );
     assert!(dbg.contains("***"), "secret/db_secret 应显示 ***: {dbg}");
 }
 
 /// V7：与 node 输出 hex 全等（hour 固定注入），并逐条 round-trip
 #[test]
 fn v7_node_hex_equality() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let fx = fixture();
     let hour = fixed_hour(&fx);
 

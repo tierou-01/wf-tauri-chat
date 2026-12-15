@@ -106,19 +106,23 @@ impl Config {
     }
 
     /// 可注入文件路径与环境变量的加载入口（测试用，不读真实环境）。
-    pub fn load_from(file: Option<&Path>, env: &HashMap<String, String>) -> Result<Self, ConfigError> {
+    pub fn load_from(
+        file: Option<&Path>,
+        env: &HashMap<String, String>,
+    ) -> Result<Self, ConfigError> {
         let mut cfg = Self::default();
-        if let Some(path) = file {
-            if path.exists() {
-                check_file_mode(path)?;
-                let text = std::fs::read_to_string(path).map_err(|_| ConfigError::ReadFile {
+        if let Some(path) = file
+            && path.exists()
+        {
+            check_file_mode(path)?;
+            let text = std::fs::read_to_string(path).map_err(|_| ConfigError::ReadFile {
+                path: path.to_path_buf(),
+            })?;
+            let file_cfg: FileConfig =
+                serde_json::from_str(&text).map_err(|_| ConfigError::ParseFile {
                     path: path.to_path_buf(),
                 })?;
-                let file_cfg: FileConfig = serde_json::from_str(&text).map_err(|_| ConfigError::ParseFile {
-                    path: path.to_path_buf(),
-                })?;
-                cfg.apply_file(file_cfg)?;
-            }
+            cfg.apply_file(file_cfg)?;
         }
         cfg.apply_env(env)?;
         cfg.validate()?;
@@ -180,7 +184,11 @@ impl Config {
             let len = match v.as_str() {
                 "16" => AES_KEY_LEN_128,
                 "32" => AES_KEY_LEN_256,
-                _ => return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" }),
+                _ => {
+                    return Err(ConfigError::InvalidEnvNumber {
+                        key: "WF_AES_KEY_LEN",
+                    });
+                }
             };
             self.aes_key_len = len;
         }
@@ -205,7 +213,9 @@ impl Config {
         }
         // WF-CUSTOM: AES key 长度兜底校验（三级合并后仍只允许 16/32） [T30]
         if self.aes_key_len != AES_KEY_LEN_128 && self.aes_key_len != AES_KEY_LEN_256 {
-            return Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" });
+            return Err(ConfigError::InvalidEnvNumber {
+                key: "WF_AES_KEY_LEN",
+            });
         }
         Ok(())
     }
@@ -227,7 +237,7 @@ fn is_demo_host(value: &str) -> bool {
         None => lowered.as_str(),
     };
     let host = after_scheme
-        .split(|c: char| c == ':' || c == '/' || c == '?' || c == '#')
+        .split([':', '/', '?', '#'])
         .next()
         .unwrap_or("");
     host.ends_with(DEMO_HOST_SUFFIX) || host == DEMO_HOST

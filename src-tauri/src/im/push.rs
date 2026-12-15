@@ -8,11 +8,11 @@
 // 消除混型覆盖：并发 MN(type=0)+MN(type=2) 时两类各自单飞、互不串扰 [M2-T17]
 // WF-CUSTOM: F-03 收口——Normal 槽 pending 改位图（bit0=Normal/bit1=ChatRoom），同批
 // MN(type=0)+MN(type=1) 两类各拉一次、互不覆盖 [2026-12]
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use futures::future::FutureExt;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{Notify, mpsc};
 
 use crate::im::error::ImError;
 use crate::im::pull::PullType;
@@ -36,6 +36,12 @@ pub const KICKED_TOPIC: &str = "ROFL";
 pub const MAX_PULL_ROUNDS: u32 = 64;
 
 /// 推送分发事件（上层 IPC/headless 消费）
+///
+/// WF-CUSTOM: 保留大变体不装箱（clippy::large_enum_variant）——Message 是推送主载荷，
+/// Box 化会改变契约用例（tests/contract/c1_independent.rs 的 `PushEvent::Message(m)` 解构）
+/// 与 docs/proto-spec.md 固化的事件形状，且每条推送消息多一次堆分配；事件为内部类型，
+/// 不涉及 wire/序列化语义。 [2026-12]
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushEvent {
     /// 收到一条消息（已按 message_id 去重）
@@ -180,8 +186,7 @@ impl PushDispatcher {
                     let _ = self.out_tx.send(PushEvent::State(ConnState::Disconnected));
                 }
                 ClientEvent::Reconnecting { attempt, .. } => {
-                    self.session
-                        .set_conn(ConnState::Reconnecting { attempt });
+                    self.session.set_conn(ConnState::Reconnecting { attempt });
                     let _ = self
                         .out_tx
                         .send(PushEvent::State(ConnState::Reconnecting { attempt }));

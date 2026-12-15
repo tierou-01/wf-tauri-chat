@@ -8,14 +8,12 @@ use tokio::sync::Mutex;
 use crate::im::clock::Clock;
 use crate::im::engine::store_error_category;
 use crate::im::error::ImError;
-use crate::im::session::ImSession;
 use crate::im::profile_msgs::{
     GroupInfo, PullGroupInfoResult, PullUserRequest, PullUserResult, UserRequest,
 };
+use crate::im::session::ImSession;
 use crate::store::db::Db;
-use crate::store::profile::{
-    GroupProfile, ProfileStore, UserProfile, GROUP_TTL_MS, USER_TTL_MS,
-};
+use crate::store::profile::{GROUP_TTL_MS, GroupProfile, ProfileStore, USER_TTL_MS, UserProfile};
 
 /// UPUI topic（批量拉用户资料）
 pub const UPUI_TOPIC: &str = "UPUI";
@@ -29,10 +27,7 @@ pub const PROFILE_DEBOUNCE_MS: u64 = 200;
 pub const PROFILE_RETRY_BACKOFF_MS: i64 = 30_000;
 
 /// 拉取用户资料（UPUI；批量 ≤100 分片；code 0/1/2 分别映射成功/NotFound/NotModified）。
-pub async fn pull_users(
-    session: &ImSession,
-    uids: &[String],
-) -> Result<Vec<UserProfile>, ImError> {
+pub async fn pull_users(session: &ImSession, uids: &[String]) -> Result<Vec<UserProfile>, ImError> {
     let mut out = Vec::new();
     for chunk in uids.chunks(PROFILE_BATCH_MAX) {
         let requests: Vec<UserRequest> = chunk
@@ -136,10 +131,7 @@ impl ProfileCoordinator {
     }
 
     /// 请求用户资料：合并 200ms 内的缺失 id，TTL 命中不发请求，批量 ≤100。
-    pub async fn request_users(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<UserProfile>, ImError> {
+    pub async fn request_users(&self, ids: &[String]) -> Result<Vec<UserProfile>, ImError> {
         {
             let mut pending = self.pending_users.lock().await;
             pending.extend(ids.iter().cloned());
@@ -179,10 +171,7 @@ impl ProfileCoordinator {
     }
 
     /// 请求群资料：合并 200ms 内的缺失 id，TTL 命中不发请求，批量 ≤100。
-    pub async fn request_groups(
-        &self,
-        ids: &[String],
-    ) -> Result<Vec<GroupProfile>, ImError> {
+    pub async fn request_groups(&self, ids: &[String]) -> Result<Vec<GroupProfile>, ImError> {
         {
             let mut pending = self.pending_groups.lock().await;
             pending.extend(ids.iter().cloned());

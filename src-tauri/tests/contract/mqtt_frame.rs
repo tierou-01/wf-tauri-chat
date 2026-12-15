@@ -3,11 +3,11 @@ use std::fs;
 
 use proptest::prelude::*;
 use serde_json::Value;
+use wf_tauri_chat_lib::mqtt::MqttError;
 use wf_tauri_chat_lib::mqtt::codec::Decoder;
 use wf_tauri_chat_lib::mqtt::packet::{
-    encode, encode_len, ConnAck, Connect, Packet, PacketIdAllocator, PubAck, Publish, Will,
+    ConnAck, Connect, Packet, PacketIdAllocator, PubAck, Publish, Will, encode, encode_len,
 };
-use wf_tauri_chat_lib::mqtt::MqttError;
 
 fn fixture() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mqtt.json");
@@ -23,7 +23,11 @@ fn connect_from_opts(opts: &Value) -> Connect {
     let will = opts.get("will").and_then(|w| {
         w.as_object().map(|w| Will {
             topic: w["topic"].as_str().unwrap_or_default().to_string(),
-            payload: w["payload"].as_str().unwrap_or_default().as_bytes().to_vec(),
+            payload: w["payload"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec(),
             qos: w["qos"].as_u64().unwrap_or(0) as u8,
             retain: w["retain"].as_bool().unwrap_or(false),
         })
@@ -65,12 +69,19 @@ fn connect_matches_oracle_hex() {
     let bytes = encode(&Packet::Connect(connect_from_opts(&item["opts"])));
     assert_eq!(bytes[0], 0x10, "CONNECT 报文头");
     // body 从 index 2 开始：[00 04 "MQTT"][level][flags][keepalive BE16]...
-    assert_eq!(bytes[2..8], [0x00, 0x04, b'M', b'Q', b'T', b'T'], "协议名 MQTT");
+    assert_eq!(
+        bytes[2..8],
+        [0x00, 0x04, b'M', b'Q', b'T', b'T'],
+        "协议名 MQTT"
+    );
     assert_eq!(bytes[8], 4, "protocol level = 4");
     assert_eq!(bytes[9], 0xC2, "flags = username+password+clean_session");
     // password 段是原始密文字节（非 base64），长度前缀 0x0010
     let password_hex = item["opts"]["passwordHex"].as_str().expect("passwordHex");
-    assert!(hex_of(&bytes).contains(password_hex), "password 必须是原始密文字节");
+    assert!(
+        hex_of(&bytes).contains(password_hex),
+        "password 必须是原始密文字节"
+    );
 }
 
 /// 剩余长度编码 0/127/128/16383/16384/268435455；超过上限 -> Err
@@ -220,7 +231,10 @@ fn publish_qos1_flags() {
     let mut dec = Decoder::new();
     let results = dec.push(&bytes);
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].as_ref().expect("PUBLISH"), &Packet::Publish(publish));
+    assert_eq!(
+        results[0].as_ref().expect("PUBLISH"),
+        &Packet::Publish(publish)
+    );
 
     let qos0 = Publish {
         topic: "SYNTH/topic".to_string(),
@@ -234,7 +248,10 @@ fn publish_qos1_flags() {
     assert_eq!(bytes[0], 0x30, "PUBLISH QoS0 flags = 0x00");
     let mut dec = Decoder::new();
     let results = dec.push(&bytes);
-    assert_eq!(results[0].as_ref().expect("PUBLISH QoS0"), &Packet::Publish(qos0));
+    assert_eq!(
+        results[0].as_ref().expect("PUBLISH QoS0"),
+        &Packet::Publish(qos0)
+    );
 }
 
 /// packetId 分配 0xffff -> 1 回绕
@@ -245,7 +262,11 @@ fn packet_id_wraps_after_ffff() {
         assert_eq!(alloc.next_id(|_| false).expect("分配"), expected);
     }
     assert_eq!(alloc.next_id(|_| false).expect("分配"), 0xffff);
-    assert_eq!(alloc.next_id(|_| false).expect("分配"), 1, "0xffff 之后回绕到 1");
+    assert_eq!(
+        alloc.next_id(|_| false).expect("分配"),
+        1,
+        "0xffff 之后回绕到 1"
+    );
     assert_eq!(alloc.next_id(|_| false).expect("分配"), 2);
 }
 
@@ -285,9 +306,20 @@ fn connect_debug_redacts_password_and_type_name_is_stable() {
     assert!(dbg.contains("***"), "password 应显示 ***: {dbg}");
     assert!(!dbg.contains("222"), "password 字节不得出现: {dbg}");
     assert!(!dbg.contains("173"), "password 字节不得出现: {dbg}");
-    assert!(dbg.contains("SYNTH-client"), "client_id 非机密可显示: {dbg}");
+    assert!(
+        dbg.contains("SYNTH-client"),
+        "client_id 非机密可显示: {dbg}"
+    );
     assert_eq!(Packet::Connect(connect).type_name(), "CONNECT");
-    assert_eq!(Packet::ConnAck(ConnAck { ack_flags: 0, code: 0, payload: Vec::new() }).type_name(), "CONNACK");
+    assert_eq!(
+        Packet::ConnAck(ConnAck {
+            ack_flags: 0,
+            code: 0,
+            payload: Vec::new()
+        })
+        .type_name(),
+        "CONNACK"
+    );
 }
 
 /// 粘包：一次 push 两个帧 -> 两个结果
@@ -327,18 +359,22 @@ fn decoder_handles_fragmentation() {
         }
     }
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0].as_ref().expect("PUBLISH"), &Packet::Publish(publish));
+    assert_eq!(
+        results[0].as_ref().expect("PUBLISH"),
+        &Packet::Publish(publish)
+    );
 }
 
 fn packet_strategy() -> impl Strategy<Value = Packet> {
     prop_oneof![
         Just(Packet::PingReq),
         Just(Packet::PingResp),
-        (any::<u16>(), prop::collection::vec(any::<u8>(), 0..16))
-            .prop_map(|(id, extra)| Packet::PubAck(PubAck {
+        (any::<u16>(), prop::collection::vec(any::<u8>(), 0..16)).prop_map(|(id, extra)| {
+            Packet::PubAck(PubAck {
                 packet_id: id,
                 extra,
-            })),
+            })
+        }),
         (
             any::<u16>(),
             "[a-zA-Z0-9/._-]{1,12}",
@@ -352,7 +388,11 @@ fn packet_strategy() -> impl Strategy<Value = Packet> {
                 dup: false,
                 retain: false,
             })),
-        (any::<u8>(), any::<u8>(), prop::collection::vec(any::<u8>(), 0..16))
+        (
+            any::<u8>(),
+            any::<u8>(),
+            prop::collection::vec(any::<u8>(), 0..16)
+        )
             .prop_map(|(ack_flags, code, payload)| Packet::ConnAck(ConnAck {
                 ack_flags,
                 code,

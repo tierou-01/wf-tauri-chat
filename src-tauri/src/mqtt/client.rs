@@ -12,12 +12,12 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
-use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
 use crate::im::error::{AuthError, ImError};
+use crate::mqtt::MqttError;
 use crate::mqtt::packet::{ConnAck, Connect, Packet, PacketIdAllocator, Publish};
 use crate::mqtt::transport::{Transport, TransportReader, TransportWriter};
-use crate::mqtt::MqttError;
 
 /// 重连退避基数（秒）：1,2,4,8,16,30
 pub const RECONNECT_BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 16, 30];
@@ -133,10 +133,10 @@ impl PublishTicket {
             Ok(Ok(bytes)) => Ok(bytes),
             Ok(Err(_)) => Err(ImError::Transport("连接已关闭".to_string())),
             Err(_) => {
-                if let Some(id) = self.packet_id {
-                    if let Ok(mut map) = self.inner.pending.lock() {
-                        map.remove(&id);
-                    }
+                if let Some(id) = self.packet_id
+                    && let Ok(mut map) = self.inner.pending.lock()
+                {
+                    map.remove(&id);
                 }
                 Err(ImError::Timeout)
             }
@@ -213,7 +213,7 @@ impl ClientInner {
                     return Err(ImError::Protocol(format!(
                         "CONNACK 期望报文类型不符: {}",
                         other.type_name()
-                    )))
+                    )));
                 }
             };
             if ack.code != 0 {
@@ -299,11 +299,10 @@ async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader, generat
                 inner.read_polls.fetch_add(1, Ordering::Relaxed);
                 match res {
                     Ok(Packet::PubAck(ack)) => {
-                        if let Ok(mut map) = inner.pending.lock() {
-                            if let Some(tx) = map.remove(&ack.packet_id) {
+                        if let Ok(mut map) = inner.pending.lock()
+                            && let Some(tx) = map.remove(&ack.packet_id) {
                                 let _ = tx.send(Bytes::from(ack.extra));
                             }
-                        }
                     }
                     Ok(Packet::Publish(publish)) => {
                         let _ = inner.events_tx.send(ClientEvent::Publish {
@@ -354,9 +353,7 @@ async fn read_loop(inner: Arc<ClientInner>, mut reader: TransportReader, generat
     if inner.generation.load(Ordering::SeqCst) != generation {
         return;
     }
-    if !inner.shutdown.load(Ordering::SeqCst)
-        && !inner.reconnecting.swap(true, Ordering::SeqCst)
-    {
+    if !inner.shutdown.load(Ordering::SeqCst) && !inner.reconnecting.swap(true, Ordering::SeqCst) {
         tokio::spawn(reconnect_loop(inner.clone()));
     }
 }
@@ -520,6 +517,13 @@ pub struct MqttClient {
     events_rx: Option<mpsc::UnboundedReceiver<ClientEvent>>,
 }
 
+// WF-CUSTOM: 补 Default 实现（clippy::new_without_default），语义等同 new()。 [2026-12]
+impl Default for MqttClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MqttClient {
     /// 构造空客户端；连接参数由 connect(ConnectOpts) 注入。
     pub fn new() -> Self {
@@ -562,7 +566,9 @@ impl MqttClient {
         let old_generation = self.inner.generation.fetch_add(1, Ordering::SeqCst);
         // 置 shutdown 并广播唤醒退避睡眠中的旧 reconnect_loop，等其退出后再 establish
         self.inner.shutdown.store(true, Ordering::SeqCst);
-        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
+        self.inner
+            .shutdown_tx
+            .send_modify(|v| *v = v.wrapping_add(1));
         let _ = self.inner.close_tx.send_replace(true);
         // 关闭旧写半（FIN），让旧读循环尽快以 Closed 退出
         {
@@ -713,7 +719,9 @@ impl MqttClient {
     pub async fn disconnect(&mut self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
         // 广播唤醒退避睡眠中的 reconnect_loop，避免断开后仍等满退避
-        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
+        self.inner
+            .shutdown_tx
+            .send_modify(|v| *v = v.wrapping_add(1));
         {
             let mut guard = self.inner.writer.lock().await;
             if let Some(writer) = guard.as_mut() {
@@ -731,7 +739,9 @@ impl Drop for MqttClient {
     /// 退出；写半随 Arc 释放（任务退出后）关闭，异步收尾留给读循环退出路径 [B4]
     fn drop(&mut self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
-        self.inner.shutdown_tx.send_modify(|v| *v = v.wrapping_add(1));
+        self.inner
+            .shutdown_tx
+            .send_modify(|v| *v = v.wrapping_add(1));
         let _ = self.inner.close_tx.send_replace(true);
     }
 }

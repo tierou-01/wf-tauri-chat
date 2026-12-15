@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 
 use wf_tauri_chat_lib::store::conversation::ConvKey;
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db};
 use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
@@ -80,9 +80,12 @@ async fn message_id_zero_not_stored() {
 async fn page_boundaries() {
     let db = Db::open_in_memory().await.expect("open");
     for id in 1..=5u64 {
-        MessageStore::insert(&db, &message(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &message(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     let key = ConvKey::new(0, "echo_bot", 0);
     let page = MessageStore::page(&db, key.clone(), None, 3)
@@ -121,9 +124,12 @@ async fn page_500_restart() {
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open");
     for id in 1..=500u64 {
-        MessageStore::insert(&db, &message(Some(id), "echo_bot", id as i64, MsgStatus::Sent))
-            .await
-            .expect("insert");
+        MessageStore::insert(
+            &db,
+            &message(Some(id), "echo_bot", id as i64, MsgStatus::Sent),
+        )
+        .await
+        .expect("insert");
     }
     drop(db);
     let db = Db::open(&path).await.expect("reopen");
@@ -205,11 +211,10 @@ async fn mark_status_backfill_and_conflict() {
         .expect("insert")
         .expect("seq");
     assert!(mp > 0);
-    let placeholder2 =
-        MessageStore::insert(&db, &message(None, "echo_bot", 3, MsgStatus::Sending))
-            .await
-            .expect("insert")
-            .expect("seq");
+    let placeholder2 = MessageStore::insert(&db, &message(None, "echo_bot", 3, MsgStatus::Sending))
+        .await
+        .expect("insert")
+        .expect("seq");
     MessageStore::mark_status(&db, placeholder2, MsgStatus::Sent, Some(200), Some(5678))
         .await
         .expect("merge");
@@ -263,11 +268,10 @@ async fn three_order_interleaving() {
         .expect("mp")
         .expect("seq");
     assert!(mp > 0);
-    let placeholder2 =
-        MessageStore::insert(&db, &message(None, "echo_bot", 4, MsgStatus::Sending))
-            .await
-            .expect("insert")
-            .expect("seq");
+    let placeholder2 = MessageStore::insert(&db, &message(None, "echo_bot", 4, MsgStatus::Sending))
+        .await
+        .expect("insert")
+        .expect("seq");
     MessageStore::mark_status(&db, placeholder2, MsgStatus::Sent, Some(400), Some(2000))
         .await
         .expect("ack merge");

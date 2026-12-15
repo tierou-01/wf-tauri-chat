@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// WF-CUSTOM: 用 wf-cli-chat/lib/aes.mjs 作只读预言机生成 AES 黄金向量 [M1-A1]
+// WF-CUSTOM: 用 scripts/oracle/ 内的只读预言机副本生成 AES/pb/mqtt 黄金向量 [M1-A1]
 // 约定：
-//   1) 只 import 预言机，不复制其代码；预言机路径可用 WF_ORACLE_AES 覆盖；
+//   1) 预言机随仓库走（scripts/oracle/，源自 wf-cli-chat/lib/ 的逐字节拷贝），
+//      CI checkout 不依赖跨仓库路径；路径可用 WF_ORACLE_AES/PB/MQTT 覆盖；
 //   2) 只用合成 key / 合成 token（前缀 SYNTH-），真实密钥不进任何文件；
 //   3) hour 固定注入（覆盖 Date.now），保证向量可复现；
 //   4) 写盘前跑密钥正则自检，命中即退出码 1。
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -19,18 +19,15 @@ Date.now = () => FIXED_MS;
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
-const oraclePath =
-  process.env.WF_ORACLE_AES ||
-  path.join(os.homedir(), 'projects', 'wf-cli-chat', 'lib', 'aes.mjs');
+// WF-CUSTOM: 预言机默认路径内化为仓库内副本 scripts/oracle/（CI 干净 checkout 可用），
+// WF_ORACLE_* 环境变量仍优先覆盖（本地可指向 wf-cli-chat 上游实现做交叉验证）。 [2026-12]
+const oracleDir = path.join(scriptDir, 'oracle');
+const oraclePath = process.env.WF_ORACLE_AES || path.join(oracleDir, 'aes.mjs');
 const aes = await import(pathToFileURL(oraclePath).href);
 
 // WF-CUSTOM: pb / mqtt 黄金向量预言机（只读 import，不复制代码） [M1-A2]
-const pbPath =
-  process.env.WF_ORACLE_PB ||
-  path.join(os.homedir(), 'projects', 'wf-cli-chat', 'lib', 'pb.mjs');
-const mqttPath =
-  process.env.WF_ORACLE_MQTT ||
-  path.join(os.homedir(), 'projects', 'wf-cli-chat', 'lib', 'mqtt.mjs');
+const pbPath = process.env.WF_ORACLE_PB || path.join(oracleDir, 'pb.mjs');
+const mqttPath = process.env.WF_ORACLE_MQTT || path.join(oracleDir, 'mqtt.mjs');
 const pb = await import(pathToFileURL(pbPath).href);
 const mqtt = await import(pathToFileURL(mqttPath).href);
 

@@ -16,17 +16,22 @@ use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::{
     ConnectAckPayload, Conversation, Message, MessageContent, PullMessageResult,
 };
-use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::db::Db;
+use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
 /// WF-CUSTOM: T13 起 engine 在 MessageStored 后追加 ConversationUpdated；helper 跳过会话事件，
 /// 保持既有用例对消息事件的断言序列不变 [M2-T13]
-async fn next_msg_event(handle: &mut wf_tauri_chat_lib::im::engine::EngineHandle) -> wf_tauri_chat_lib::im::engine::EngineEvent {
+async fn next_msg_event(
+    handle: &mut wf_tauri_chat_lib::im::engine::EngineHandle,
+) -> wf_tauri_chat_lib::im::engine::EngineEvent {
     loop {
         let event = handle.next_event().await.expect("event");
-        if matches!(event, wf_tauri_chat_lib::im::engine::EngineEvent::ConversationUpdated(_)) {
+        if matches!(
+            event,
+            wf_tauri_chat_lib::im::engine::EngineEvent::ConversationUpdated(_)
+        ) {
             continue;
         }
         return event;
@@ -222,7 +227,11 @@ async fn ingest_pulled_success_advances_read_head() {
     let stored = engine.ingest_pulled(result).await.expect("ingest");
     assert_eq!(stored, 1);
     assert_eq!(session.read_head(), 7, "成功轮次应推进 read_head");
-    assert_eq!(db.read_head().await.expect("read_head"), 7, "read_head 应落库");
+    assert_eq!(
+        db.read_head().await.expect("read_head"),
+        7,
+        "read_head 应落库"
+    );
 }
 
 /// D-07：入库失败轮次不推进 read_head（headless ingest 生产接线语义）。
@@ -295,7 +304,10 @@ async fn engine_duplicate_replays_conversation_compensation() {
         .expect("应插入");
     let key = ConvKey::new(0, "echo_bot", 0);
     assert!(
-        ConversationStore::get(&db, key.clone()).await.expect("get").is_none(),
+        ConversationStore::get(&db, key.clone())
+            .await
+            .expect("get")
+            .is_none(),
         "前置：会话尚未计入该消息"
     );
 

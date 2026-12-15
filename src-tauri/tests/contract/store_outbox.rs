@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
 use wf_tauri_chat_lib::im::auth::LoginResult;
@@ -116,13 +116,12 @@ async fn row_state(db: &Db, seq: i64) -> (i32, Option<i64>, Option<String>, i64)
             .fetch_one(db.pool())
             .await
             .expect("error_code");
-    let retry: i64 = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT retry_count FROM outbox WHERE seq = ?), 0)",
-    )
-    .bind(seq)
-    .fetch_one(db.pool())
-    .await
-    .expect("retry_count");
+    let retry: i64 =
+        sqlx::query_scalar("SELECT COALESCE((SELECT retry_count FROM outbox WHERE seq = ?), 0)")
+            .bind(seq)
+            .fetch_one(db.pool())
+            .await
+            .expect("retry_count");
     (status, message_id, error_code, retry)
 }
 
@@ -239,10 +238,7 @@ async fn outbox_resend_retry_count_and_ack() {
     OutboxStore::mark_failed(&db, seq, "timeout")
         .await
         .expect("mark_failed");
-    let sent = session
-        .resend_message(&db, seq)
-        .await
-        .expect("resend");
+    let sent = session.resend_message(&db, seq).await.expect("resend");
     assert_eq!(sent.message_id, 500);
     assert_eq!(sent.server_timestamp, 600);
     let (status, message_id, error_code, retry) = row_state(&db, seq).await;
@@ -254,7 +250,10 @@ async fn outbox_resend_retry_count_and_ack() {
 
     // 已 Sent 的条目不可再 resend（NotFound）
     let again = session.resend_message(&db, seq).await;
-    assert!(matches!(again, Err(ImError::Protocol(_))), "已 Sent 条目应拒绝 resend");
+    assert!(
+        matches!(again, Err(ImError::Protocol(_))),
+        "已 Sent 条目应拒绝 resend"
+    );
 }
 
 /// send_text_with_store：成功 ack 回填；失败标记 status=2 + error_code，pending 保留。
@@ -329,7 +328,9 @@ async fn outbox_mark_failed_status_guard_matrix() {
     assert_eq!(status, MsgStatus::Failed.as_i32());
     assert_eq!(error_code.as_deref(), Some("server:245"));
 
-    OutboxStore::attach_ack(&db, seq, 321, 1000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 321, 1000)
+        .await
+        .expect("ack");
     let rejected = OutboxStore::mark_failed(&db, seq, "late-fail").await;
     assert!(
         matches!(rejected, Err(StoreError::NotFound)),
@@ -355,7 +356,9 @@ async fn outbox_resend_take_gate_rejects_sent_without_retry_bump() {
     let seq = OutboxStore::prepare(&db, &placeholder("gate"))
         .await
         .expect("prepare");
-    OutboxStore::attach_ack(&db, seq, 400, 1000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 400, 1000)
+        .await
+        .expect("ack");
     let rejected = OutboxStore::resend_take(&db, seq).await;
     assert!(
         matches!(rejected, Err(StoreError::NotFound)),

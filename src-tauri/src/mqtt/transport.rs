@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-use crate::mqtt::codec::Decoder;
-use crate::mqtt::packet::{encode, Packet};
 use crate::mqtt::MqttError;
+use crate::mqtt::codec::Decoder;
+use crate::mqtt::packet::{Packet, encode};
 
 /// 单次 TCP 读取的缓冲区大小（字节）
 pub const READ_CHUNK_BYTES: usize = 4096;

@@ -1,7 +1,7 @@
 // WF-CUSTOM: M2-T15 资料报文 required 硬断言与 round-trip 契约用例（无网络） [M2-T15]
 use wf_tauri_chat_lib::im::profile_msgs::{
-    field_numbers, GroupInfo, PullGroupInfoResult, PullUserRequest, PullUserResult, UserInfo,
-    UserRequest, UserResult,
+    GroupInfo, PullGroupInfoResult, PullUserRequest, PullUserResult, UserInfo, UserRequest,
+    UserResult, field_numbers,
 };
 
 /// UserRequest{uid:""} -> 0a00（uid 为 required，空串也上线）。
@@ -22,10 +22,7 @@ fn user_result_required_user_and_code() {
         user: UserInfo::default(),
         code: 0,
     };
-    assert_eq!(
-        result.encode(),
-        vec![0x0a, 0x02, 0x0a, 0x00, 0x10, 0x00]
-    );
+    assert_eq!(result.encode(), vec![0x0a, 0x02, 0x0a, 0x00, 0x10, 0x00]);
 }
 
 /// GroupInfo{name:"", type:0} -> 12002800（name/type 双 required 全上线）。
@@ -130,9 +127,18 @@ fn truncated_decode_robustness() {
     assert!(UserRequest::decode(&[0x0a]).is_err(), "缺长度字节应 Err");
     assert!(UserResult::decode(&[0x0a, 0x05]).is_err(), "长度越界应 Err");
     assert!(GroupInfo::decode(&[0x12, 0x05]).is_err(), "长度越界应 Err");
-    assert!(PullUserRequest::decode(&[0x0a, 0x05]).is_err(), "嵌套报文越界应 Err");
-    assert!(PullUserResult::decode(&[0x0a, 0x05]).is_err(), "嵌套报文越界应 Err");
-    assert!(PullGroupInfoResult::decode(&[0x0a, 0x05]).is_err(), "嵌套报文越界应 Err");
+    assert!(
+        PullUserRequest::decode(&[0x0a, 0x05]).is_err(),
+        "嵌套报文越界应 Err"
+    );
+    assert!(
+        PullUserResult::decode(&[0x0a, 0x05]).is_err(),
+        "嵌套报文越界应 Err"
+    );
+    assert!(
+        PullGroupInfoResult::decode(&[0x0a, 0x05]).is_err(),
+        "嵌套报文越界应 Err"
+    );
 }
 
 /// 字段号常量与 WFCMessage.java 一致。

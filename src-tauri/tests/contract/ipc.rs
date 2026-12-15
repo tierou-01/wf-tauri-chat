@@ -5,7 +5,7 @@ mod common;
 use httpmock::prelude::*;
 use serde_json::json;
 
-use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, synthetic_token, test_connect_opts};
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
@@ -15,25 +15,24 @@ use wf_tauri_chat_lib::im::send::Sent;
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::ipc::commands::{
-    self, list_conversations, list_messages, mark_read, profile_counts, set_flags, total_unread,
-    IpcError, SendTextArgs,
+    self, IpcError, SendTextArgs, list_conversations, list_messages, mark_read, profile_counts,
+    set_flags, total_unread,
 };
 use wf_tauri_chat_lib::ipc::dto::{
-    string_to_u64, u64_to_string, ConnStateDto, ConversationRowDto, LogErrorDto,
-    MsgFailedDto, MsgReceivedDto, MsgSentDto, ProfileCountDto, ProfileUpdatedDto, StoredMessageDto,
-    UnreadDto,
+    ConnStateDto, ConversationRowDto, LogErrorDto, MsgFailedDto, MsgReceivedDto, MsgSentDto,
+    ProfileCountDto, ProfileUpdatedDto, StoredMessageDto, UnreadDto, string_to_u64, u64_to_string,
 };
 use wf_tauri_chat_lib::ipc::events::{
-    IpcEvent, CONN_STATE, CONVERSATION_UPDATED, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
+    CONN_STATE, CONVERSATION_UPDATED, IpcEvent, LOG_ERROR, MSG_FAILED, MSG_RECEIVED, MSG_SENT,
     MSG_STORED, PROFILE_UPDATED,
 };
-use wf_tauri_chat_lib::store::conversation::{ConversationRow, ConversationStore};
-use wf_tauri_chat_lib::store::db::Db;
-use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::{ConnectAckPayload, Conversation, Message, MessageContent};
+use wf_tauri_chat_lib::store::conversation::{ConversationRow, ConversationStore};
 use wf_tauri_chat_lib::store::cred::Cred;
+use wf_tauri_chat_lib::store::db::Db;
+use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
 fn test_config(app_server: String, im_port: u16) -> Config {
     Config {
@@ -117,7 +116,11 @@ fn dto_conn_state_mapping_covers_all_variants() {
         (ConnState::Disconnected, "disconnected", None),
         (ConnState::Connecting, "connecting", None),
         (ConnState::Connected, "connected", None),
-        (ConnState::Reconnecting { attempt: 3 }, "reconnecting", Some(3)),
+        (
+            ConnState::Reconnecting { attempt: 3 },
+            "reconnecting",
+            Some(3),
+        ),
         (ConnState::Kicked, "kicked", None),
         (ConnState::Unauthenticated, "unauthenticated", None),
     ];
@@ -267,7 +270,9 @@ async fn commands_login_maps_app_server_error_to_protocol() {
     });
     let cfg = test_config(server.base_url(), 1883);
     let cred = Cred::new("SYNTH-mobile", "SYNTH-password", "SYNTH-client");
-    let err = commands::login(&cfg, &cred).await.expect_err("login 应失败");
+    let err = commands::login(&cfg, &cred)
+        .await
+        .expect_err("login 应失败");
     assert_eq!(err.code, "protocol", "实际 {err:?}");
     mock.assert();
 }
@@ -304,7 +309,9 @@ async fn commands_connect_returns_session_and_reply() {
     .await;
     let cfg = test_config(server.base_url(), broker.addr().port());
     let cred = Cred::new("SYNTH-mobile", "SYNTH-password", "SYNTH-client");
-    let (session, reply) = commands::connect(&cfg, &cred).await.expect("connect 应成功");
+    let (session, reply) = commands::connect(&cfg, &cred)
+        .await
+        .expect("connect 应成功");
     assert_eq!(reply.server_time, "1760000000");
     assert_eq!(reply.last_active_time, "1760000000");
     assert_eq!(session.state().conn, ConnState::Connected);
@@ -488,7 +495,10 @@ fn m2_stored_message_dto_u64_strings() {
     placeholder.seq = Some(1);
     let dto = StoredMessageDto::from(placeholder);
     let json = serde_json::to_string(&dto).expect("serialize");
-    assert!(json.contains("\"message_id\":null"), "本地占位 message_id 应为 null");
+    assert!(
+        json.contains("\"message_id\":null"),
+        "本地占位 message_id 应为 null"
+    );
 }
 
 /// M2 事件名与负载形状（conversation/updated、msg/stored、profile/updated）。
@@ -503,7 +513,12 @@ fn m2_event_names_and_payloads() {
     let message = StoredMessageDto::from(m2_stored_message(7, "echo_bot", "hi", 1000));
     let event = IpcEvent::MsgStored(message);
     assert_eq!(event.name(), MSG_STORED);
-    assert!(event.payload_json().expect("json").contains("\"event\":\"msg/stored\""));
+    assert!(
+        event
+            .payload_json()
+            .expect("json")
+            .contains("\"event\":\"msg/stored\"")
+    );
 
     let profile = ProfileUpdatedDto {
         kind: "user".to_string(),
@@ -511,7 +526,12 @@ fn m2_event_names_and_payloads() {
     };
     let event = IpcEvent::ProfileUpdated(profile);
     assert_eq!(event.name(), PROFILE_UPDATED);
-    assert!(event.payload_json().expect("json").contains("\"event\":\"profile/updated\""));
+    assert!(
+        event
+            .payload_json()
+            .expect("json")
+            .contains("\"event\":\"profile/updated\"")
+    );
 }
 
 /// M2 命令层：list_conversations/list_messages/total_unread/mark_read/set_flags/profile_counts。
@@ -554,7 +574,13 @@ async fn m2_commands_roundtrip() {
     assert!(rows[0].top && rows[0].mute);
 
     let counts = profile_counts(&db).await.expect("counts");
-    assert_eq!(counts, ProfileCountDto { users: 0, groups: 0 });
+    assert_eq!(
+        counts,
+        ProfileCountDto {
+            users: 0,
+            groups: 0
+        }
+    );
 
     // before_seq 非法 -> protocol 错误（不 panic）
     let err = list_messages(&db, 0, "echo_bot", 0, Some("bad".to_string()), 10)

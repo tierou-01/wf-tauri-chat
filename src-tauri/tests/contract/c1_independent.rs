@@ -26,14 +26,14 @@ use tokio::sync::mpsc;
 #[path = "../common/mod.rs"]
 mod common;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
 use wf_tauri_chat_lib::im::auth::LoginResult;
 use wf_tauri_chat_lib::im::error::ImError;
-use wf_tauri_chat_lib::im::pull::{PullType, SeenLru, SEEN_LRU_CAPACITY};
-use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent, MAX_PULL_ROUNDS};
-use wf_tauri_chat_lib::im::send::{build_text_message, Sent, PUSH_CONTENT_MAX_CHARS};
+use wf_tauri_chat_lib::im::pull::{PullType, SEEN_LRU_CAPACITY, SeenLru};
+use wf_tauri_chat_lib::im::push::{MAX_PULL_ROUNDS, PushDispatcher, PushEvent};
+use wf_tauri_chat_lib::im::send::{PUSH_CONTENT_MAX_CHARS, Sent, build_text_message};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
 use wf_tauri_chat_lib::mqtt::client::{ClientEvent, MqttClient};
@@ -42,7 +42,7 @@ use wf_tauri_chat_lib::pb::msgs::{
     ConnectAckPayload, Conversation, Message, MessageContent, NotifyMessage, PullMessageRequest,
     PullMessageResult,
 };
-use wf_tauri_chat_lib::pb::wire::{read_fields, WIRE_BYTES, WIRE_VARINT};
+use wf_tauri_chat_lib::pb::wire::{WIRE_BYTES, WIRE_VARINT, read_fields};
 
 // ---------------------------------------------------------------------------
 // 独立辅助（c1i_ 前缀，与既有用例的 c1_/b2_ 助手互不依赖）
@@ -206,7 +206,10 @@ async fn c1i_next_event(
     rx: &mut mpsc::UnboundedReceiver<PushEvent>,
     timeout: Duration,
 ) -> Option<PushEvent> {
-    tokio::time::timeout(timeout, rx.recv()).await.ok().flatten()
+    tokio::time::timeout(timeout, rx.recv())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// 取下一条 Message 事件（跳过 State/Kicked/PullFailed）
@@ -301,7 +304,9 @@ async fn d1_storm_impl(n_notifies: usize, puback_delay_ms: u64) {
         "静默期不得出现第三次 MP（并发 notify 合并 ≤2）"
     );
     assert!(
-        c1i_next_message(&mut push_rx, Duration::from_millis(300)).await.is_none(),
+        c1i_next_message(&mut push_rx, Duration::from_millis(300))
+            .await
+            .is_none(),
         "不得有重复投递"
     );
     handle.abort();
@@ -438,7 +443,11 @@ async fn d2_pull_again_chain_terminates_at_head() {
     // 终止性：current==head 且无新 notify 后不得再有 MP
     tokio::time::sleep(Duration::from_millis(400)).await;
     assert_eq!(mp_count(&broker), 3, "到达 head 后必须停止续拉");
-    assert!(c1i_next_message(&mut push_rx, Duration::from_millis(200)).await.is_none());
+    assert!(
+        c1i_next_message(&mut push_rx, Duration::from_millis(200))
+            .await
+            .is_none()
+    );
     handle.abort();
     let _ = handle.await;
 }
@@ -476,12 +485,20 @@ async fn d2_max_pull_rounds_bounds_runaway_head() {
     );
     assert_eq!(session.read_head(), 1, "游标应推进到响应 current=1");
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(mp_count(&broker), MAX_PULL_ROUNDS as usize, "截断后不得继续拉取");
+    assert_eq!(
+        mp_count(&broker),
+        MAX_PULL_ROUNDS as usize,
+        "截断后不得继续拉取"
+    );
 
     // worker 存活：第二次 notify 再起一轮 64 次（不因截断退出/卡死）
     broker.publish("MN", &c1i_notify(0, 999_999));
-    let mp2 =
-        wait_mp_count(&broker, (MAX_PULL_ROUNDS * 2) as usize, Duration::from_secs(8)).await;
+    let mp2 = wait_mp_count(
+        &broker,
+        (MAX_PULL_ROUNDS * 2) as usize,
+        Duration::from_secs(8),
+    )
+    .await;
     assert_eq!(mp2, MAX_PULL_ROUNDS as usize * 2, "第二轮应再拉 64 次");
     assert!(
         !handle.is_finished(),
@@ -571,7 +588,11 @@ async fn d3_read_head_monotonic_direct_adversarial() {
     })
     .await;
     let session = c1i_session(&broker, secret, 10).await;
-    assert_eq!(session.read_head(), 10, "read_head 初值应取 CONNACK msg_head");
+    assert_eq!(
+        session.read_head(),
+        10,
+        "read_head 初值应取 CONNACK msg_head"
+    );
 
     let want_heads = [10u64, 10, 15, 15, 15];
     let want_currents = [3u64, 10, 15, 2, 14];
@@ -723,7 +744,11 @@ fn d4b_pull_type_mapping_round_trip() {
     assert_eq!(PullType::Group.as_i32(), 2);
     for v in 0..=2 {
         assert_eq!(PullType::from_i32(v).as_i32(), v, "i32 {v} 应往返一致");
-        assert_eq!(PullType::from_u8(v as u8).as_u8(), v as u8, "u8 {v} 应往返一致");
+        assert_eq!(
+            PullType::from_u8(v as u8).as_u8(),
+            v as u8,
+            "u8 {v} 应往返一致"
+        );
     }
     // 未知值兜底 Normal
     assert_eq!(PullType::from_i32(3), PullType::Normal);
@@ -812,7 +837,11 @@ fn d5_push_content_char_boundary_no_utf8_split() {
     let m61 = build_text_message(0, "t", "u", &"中".repeat(61), 0);
     assert_eq!(m61.content.push_content, "中".repeat(60));
     assert_eq!(m61.content.push_content.chars().count(), 60);
-    assert_eq!(m61.content.push_content.len(), 180, "60 个中文应为 180 字节");
+    assert_eq!(
+        m61.content.push_content.len(),
+        180,
+        "60 个中文应为 180 字节"
+    );
     assert_eq!(m61.content.content, "", "content 留空（对齐 oracle）");
     assert_eq!(m61.content.content.len(), 0);
     assert_eq!(m61.content.searchable_content.len(), 183);
@@ -838,7 +867,11 @@ fn d5_push_content_char_boundary_no_utf8_split() {
     // 4 字节 emoji 同理
     let emoji = build_text_message(0, "t", "u", &"😀".repeat(61), 0);
     assert_eq!(emoji.content.push_content.chars().count(), 60);
-    assert_eq!(emoji.content.push_content.len(), 240, "60 个 4 字节 emoji = 240B");
+    assert_eq!(
+        emoji.content.push_content.len(),
+        240,
+        "60 个 4 字节 emoji = 240B"
+    );
     assert_eq!(emoji.content.content.chars().count(), 0, "content 留空");
 }
 
@@ -940,7 +973,10 @@ async fn d6_ms_ack_empty_and_truncated_bodies_error_mapping() {
         match &err {
             ImError::Protocol(msg) => {
                 assert!(msg.contains("长度不足"), "{n}B 应报长度不足，实际 {msg}");
-                assert!(msg.contains(&n.to_string()), "错误应携带实际长度 {n}，实际 {msg}");
+                assert!(
+                    msg.contains(&n.to_string()),
+                    "错误应携带实际长度 {n}，实际 {msg}"
+                );
             }
             other => panic!("{n}B 应为 Protocol 错误，实际 {other:?}"),
         }
@@ -973,7 +1009,10 @@ async fn d6_ms_ack_error_catalog_and_code_precedence() {
             .await
             .expect_err("非 0 code 应失败");
         assert_eq!(err, ImError::Server(code), "code={code}");
-        assert!(err.to_string().contains(text), "code={code} 文案应含「{text}」，实际 {err}");
+        assert!(
+            err.to_string().contains(text),
+            "code={code} 文案应含「{text}」，实际 {err}"
+        );
     }
 
     // code 非 0 + 合法 16B 体：code 优先，不得解析体
@@ -1009,7 +1048,10 @@ async fn d6_ms_ack_overlong_and_garbage_lenient_no_panic() {
     })
     .await;
     let session = c1i_session(&broker, secret, 0).await;
-    let sent = session.send_text(0, "t", "x", 0).await.expect("超长体不应 panic");
+    let sent = session
+        .send_text(0, "t", "x", 0)
+        .await
+        .expect("超长体不应 panic");
     assert_eq!(
         sent,
         Sent {
@@ -1057,22 +1099,30 @@ async fn d7_rofl_kicked_state_machine_and_post_kick_failures() {
 
     broker.publish("ROFL", b"1");
     let event = c1i_next_event(&mut push_rx, Duration::from_secs(2)).await;
-    assert_eq!(event, Some(PushEvent::Kicked("1".to_string())), "应上报 Kicked 事件");
-    assert_eq!(session.state().conn, ConnState::Kicked, "状态应迁移到 Kicked");
+    assert_eq!(
+        event,
+        Some(PushEvent::Kicked("1".to_string())),
+        "应上报 Kicked 事件"
+    );
+    assert_eq!(
+        session.state().conn,
+        ConnState::Kicked,
+        "状态应迁移到 Kicked"
+    );
 
     // 分发器应退出（run 循环 break），事件流随之关闭
     tokio::time::timeout(Duration::from_secs(2), handle)
         .await
         .expect("分发器应在 ROFL 后退出")
         .expect("run 不应 panic");
-    assert!(
-        push_rx.recv().await.is_none(),
-        "分发器退出后事件流应关闭"
-    );
+    assert!(push_rx.recv().await.is_none(), "分发器退出后事件流应关闭");
     assert!(!session.is_connected().await, "ROFL 后应主动断开");
 
     // 后续 request/pull/send 全部失败（不再发送任何 MP/MS）
-    let err = session.request("MP", b"x").await.expect_err("断开后 request 应失败");
+    let err = session
+        .request("MP", b"x")
+        .await
+        .expect_err("断开后 request 应失败");
     assert!(matches!(err, ImError::Transport(_)), "实际 {err}");
     let err = session
         .pull_messages(PullType::Normal)
@@ -1086,7 +1136,11 @@ async fn d7_rofl_kicked_state_machine_and_post_kick_failures() {
     assert!(matches!(err, ImError::Transport(_)), "实际 {err}");
 
     // 状态保持 Kicked，不被后续失败操作改写为 Disconnected
-    assert_eq!(session.state().conn, ConnState::Kicked, "Kicked 语义必须保持");
+    assert_eq!(
+        session.state().conn,
+        ConnState::Kicked,
+        "Kicked 语义必须保持"
+    );
     // 断开后不得再发出任何 MP/MS
     assert_eq!(mp_count(&broker), 0, "断开后不得发出 MP");
     assert_eq!(topic_count(&broker, "MS"), 0, "断开后不得发出 MS");
@@ -1106,7 +1160,9 @@ async fn d7_rofl_reason_preserved_and_non_utf8_lossy() {
     let event = c1i_next_event(&mut push_rx, Duration::from_secs(2)).await;
     assert_eq!(
         event,
-        Some(PushEvent::Kicked("kicked: another device (uid=1001)".to_string())),
+        Some(PushEvent::Kicked(
+            "kicked: another device (uid=1001)".to_string()
+        )),
         "UTF-8 原因串应原样保留"
     );
     handle.abort();
@@ -1188,11 +1244,16 @@ async fn d8_unconsumed_receiver_no_block_no_loss() {
     }
     ids.sort_unstable();
     let unique: HashSet<u64> = ids.iter().copied().collect();
-    assert_eq!(ids.len(), unique.len(), "不得有重复投递，实际 {:?}", {
-        let mut dups = ids.clone();
-        dups.dedup();
-        dups.len()
-    });
+    assert_eq!(
+        ids.len(),
+        unique.len(),
+        "不得有重复投递，实际 {:?}",
+        {
+            let mut dups = ids.clone();
+            dups.dedup();
+            dups.len()
+        }
+    );
     let mut expected: Vec<u64> = (1000u64..2000).collect();
     expected.push(1);
     expected.sort_unstable();
@@ -1235,7 +1296,11 @@ async fn d8_state_events_forwarded_through_reconnect_cycle() {
         ],
         "状态事件序列应严格为 Disconnected -> Reconnecting(0) -> Connected，实际 {states:?}"
     );
-    assert_eq!(session.state().conn, ConnState::Connected, "会话状态应同步为 Connected");
+    assert_eq!(
+        session.state().conn,
+        ConnState::Connected,
+        "会话状态应同步为 Connected"
+    );
     handle.abort();
     let _ = handle.await;
 }

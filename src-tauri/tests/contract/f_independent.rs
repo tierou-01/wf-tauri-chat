@@ -15,9 +15,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use base64::engine::general_purpose::STANDARD;
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use futures::future::join_all;
 use httpmock::prelude::*;
 use serde_json::json;
@@ -27,7 +27,7 @@ use tokio::time::timeout;
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{login_pwd_at, LoginResult};
+use wf_tauri_chat_lib::im::auth::{LoginResult, login_pwd_at};
 use wf_tauri_chat_lib::im::clock::{Clock, FixedClock};
 use wf_tauri_chat_lib::im::engine::{EngineConfig, ImEngine};
 use wf_tauri_chat_lib::im::error::ImError;
@@ -35,9 +35,9 @@ use wf_tauri_chat_lib::im::push::PushDispatcher;
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::ipc::commands::{list_messages, mark_read};
 use wf_tauri_chat_lib::ipc::dto::{
-    string_to_u64, HistoryPageDto, ProfileCountDto, StoredMessageDto, UnreadDto,
+    HistoryPageDto, ProfileCountDto, StoredMessageDto, UnreadDto, string_to_u64,
 };
-use wf_tauri_chat_lib::mqtt::client::{reconnect_base_secs, reconnect_delay, MqttClient};
+use wf_tauri_chat_lib::mqtt::client::{MqttClient, reconnect_base_secs, reconnect_delay};
 use wf_tauri_chat_lib::mqtt::packet::{ConnAck, Packet};
 use wf_tauri_chat_lib::pb::msgs::{
     ConnectAckPayload, Conversation, Message, MessageContent, NotifyMessage, PullMessageRequest,
@@ -45,7 +45,7 @@ use wf_tauri_chat_lib::pb::msgs::{
 };
 use wf_tauri_chat_lib::store::conversation::ConversationStore;
 use wf_tauri_chat_lib::store::cred::Cred;
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME, META_GAP_EVENTS, META_GAP_LAST};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db, META_GAP_EVENTS, META_GAP_LAST};
 use wf_tauri_chat_lib::store::error::StoreError;
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 use wf_tauri_chat_lib::store::outbox::OutboxStore;
@@ -238,13 +238,12 @@ async fn row_state(db: &Db, seq: i64) -> (i32, Option<i64>, Option<String>, i64)
             .fetch_one(db.pool())
             .await
             .expect("error_code");
-    let retry: i64 = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT retry_count FROM outbox WHERE seq = ?), 0)",
-    )
-    .bind(seq)
-    .fetch_one(db.pool())
-    .await
-    .expect("retry_count");
+    let retry: i64 =
+        sqlx::query_scalar("SELECT COALESCE((SELECT retry_count FROM outbox WHERE seq = ?), 0)")
+            .bind(seq)
+            .fetch_one(db.pool())
+            .await
+            .expect("retry_count");
     (status, message_id, error_code, retry)
 }
 
@@ -323,7 +322,9 @@ async fn f1_def01_mark_failed_after_ack_overwrites_sent() {
     let seq = OutboxStore::prepare(&db, &placeholder("hello"))
         .await
         .expect("prepare");
-    OutboxStore::attach_ack(&db, seq, 600, 1000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 600, 1000)
+        .await
+        .expect("ack");
     let rejected = OutboxStore::mark_failed(&db, seq, "timeout").await;
     assert!(
         matches!(rejected, Err(StoreError::NotFound)),
@@ -346,7 +347,9 @@ async fn f1_resend_take_rejects_sent_and_missing() {
     let seq = OutboxStore::prepare(&db, &placeholder("hello"))
         .await
         .expect("prepare");
-    OutboxStore::attach_ack(&db, seq, 700, 1000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 700, 1000)
+        .await
+        .expect("ack");
     let sent = OutboxStore::resend_take(&db, seq).await;
     assert!(
         matches!(sent, Err(StoreError::NotFound)),
@@ -398,16 +401,30 @@ async fn f1_attach_ack_missing_seq_not_found() {
 #[tokio::test]
 async fn f1_pending_sorted_by_seq_stable() {
     let db = Db::open_in_memory().await.expect("open");
-    let s1 = OutboxStore::prepare(&db, &placeholder("m1")).await.expect("prepare");
-    let s2 = OutboxStore::prepare(&db, &placeholder("m2")).await.expect("prepare");
-    let s3 = OutboxStore::prepare(&db, &placeholder("m3")).await.expect("prepare");
+    let s1 = OutboxStore::prepare(&db, &placeholder("m1"))
+        .await
+        .expect("prepare");
+    let s2 = OutboxStore::prepare(&db, &placeholder("m2"))
+        .await
+        .expect("prepare");
+    let s3 = OutboxStore::prepare(&db, &placeholder("m3"))
+        .await
+        .expect("prepare");
     assert!(s1 < s2 && s2 < s3, "prepare 应按 seq 递增");
-    OutboxStore::mark_failed(&db, s2, "timeout").await.expect("mark_failed");
-    OutboxStore::attach_ack(&db, s3, 900, 1000).await.expect("ack");
+    OutboxStore::mark_failed(&db, s2, "timeout")
+        .await
+        .expect("mark_failed");
+    OutboxStore::attach_ack(&db, s3, 900, 1000)
+        .await
+        .expect("ack");
     let first = OutboxStore::pending(&db).await.expect("pending");
     let second = OutboxStore::pending(&db).await.expect("pending");
     let seqs: Vec<i64> = first.iter().map(|entry| entry.seq).collect();
-    assert_eq!(seqs, vec![s1, s2], "pending 应只含 Sending/Failed 且按 seq 升序");
+    assert_eq!(
+        seqs,
+        vec![s1, s2],
+        "pending 应只含 Sending/Failed 且按 seq 升序"
+    );
     assert_eq!(first, second, "pending 排序应稳定");
     assert!(first.iter().all(|entry| entry.retry_count == 0));
 }
@@ -420,9 +437,15 @@ async fn f1_outbox_row_cascades_on_message_delete() {
         .await
         .expect("prepare");
     assert_eq!(count_outbox(&db).await, 1, "prepare 应建 outbox 行");
-    MessageStore::delete_local(&db, seq).await.expect("delete_local");
+    MessageStore::delete_local(&db, seq)
+        .await
+        .expect("delete_local");
     assert_eq!(count_messages(&db).await, 0);
-    assert_eq!(count_outbox(&db).await, 0, "messages 行删除应级联删除 outbox 行");
+    assert_eq!(
+        count_outbox(&db).await,
+        0,
+        "messages 行删除应级联删除 outbox 行"
+    );
 }
 
 /// retry_count 累加：resend_take 三次 → 1/2/3；ack 后保留累计值；Sent 后不可再取。
@@ -433,14 +456,28 @@ async fn f1_retry_count_accumulates() {
         .await
         .expect("prepare");
     for expected in [1u32, 2, 3] {
-        let entry = OutboxStore::resend_take(&db, seq).await.expect("resend_take");
-        assert_eq!(entry.retry_count, expected, "第 {expected} 次 resend 后 retry_count");
-        assert_eq!(entry.status, MsgStatus::Sending, "resend_take 应置回 Sending");
+        let entry = OutboxStore::resend_take(&db, seq)
+            .await
+            .expect("resend_take");
+        assert_eq!(
+            entry.retry_count, expected,
+            "第 {expected} 次 resend 后 retry_count"
+        );
+        assert_eq!(
+            entry.status,
+            MsgStatus::Sending,
+            "resend_take 应置回 Sending"
+        );
     }
-    OutboxStore::attach_ack(&db, seq, 950, 3000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 950, 3000)
+        .await
+        .expect("ack");
     let (_, _, _, retry) = row_state(&db, seq).await;
     assert_eq!(retry, 3, "ack 后 retry_count 保留累计值");
-    assert!(OutboxStore::resend_take(&db, seq).await.is_err(), "Sent 后不可再取");
+    assert!(
+        OutboxStore::resend_take(&db, seq).await.is_err(),
+        "Sent 后不可再取"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -454,7 +491,9 @@ async fn f2_r3_ack_first_single_row() {
     let seq = OutboxStore::prepare(&db, &placeholder("hello"))
         .await
         .expect("prepare");
-    OutboxStore::attach_ack(&db, seq, 500, 1000).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 500, 1000)
+        .await
+        .expect("ack");
     let mut mp = placeholder("hello");
     mp.message_id = Some(500);
     mp.status = MsgStatus::Sent;
@@ -482,7 +521,9 @@ async fn f2_r3_mp_first_single_row() {
         .expect("insert")
         .expect("MP 先到应产生新行");
     assert_ne!(seq, seq2);
-    OutboxStore::attach_ack(&db, seq, 501, 1001).await.expect("ack");
+    OutboxStore::attach_ack(&db, seq, 501, 1001)
+        .await
+        .expect("ack");
     assert_eq!(
         count_messages(&db).await,
         1,
@@ -576,7 +617,13 @@ async fn f3_group_slot_not_blocked_by_normal_storm() {
     );
     // 在途 notify 应驱动 Normal 槽续拉（≥2 轮 MP）
     let saw_second_normal = wait_until(
-        || mp_request_types(&broker, secret).iter().filter(|t| **t == 0).count() >= 2,
+        || {
+            mp_request_types(&broker, secret)
+                .iter()
+                .filter(|t| **t == 0)
+                .count()
+                >= 2
+        },
         Duration::from_secs(3),
     )
     .await;
@@ -626,7 +673,10 @@ async fn f3_chatroom_and_mgs_route_to_correct_slots() {
         Duration::from_secs(2),
     )
     .await;
-    assert!(saw_chatroom, "MN(type=1) 应触发 MP type=1（Normal 槽承载 ChatRoom）");
+    assert!(
+        saw_chatroom,
+        "MN(type=1) 应触发 MP type=1（Normal 槽承载 ChatRoom）"
+    );
 
     broker.publish("MGS", &notify(2));
     let saw_group = wait_until(
@@ -845,7 +895,11 @@ fn f5_fixed_clock_hour_boundaries_and_clamp() {
         "整点前 1ms 属上一 hour"
     );
     assert_eq!(FixedClock::new(0).now_hour(), 0, "0 毫秒钳到 hour 0");
-    assert_eq!(FixedClock::new(-1).now_hour(), 0, "负毫秒钳到 hour 0（文档化行为）");
+    assert_eq!(
+        FixedClock::new(-1).now_hour(),
+        0,
+        "负毫秒钳到 hour 0（文档化行为）"
+    );
     assert_eq!(FixedClock::new(-1).now_ms(), -1, "now_ms 保留原值不钳位");
 }
 
@@ -869,7 +923,10 @@ fn f5_aes_hour_window_boundary_24h() {
         Some(b"SYNTH-payload".as_slice()),
         "|Δ|=24（过去方向）应放行"
     );
-    assert!(aes::decrypt(&cipher, secret, 125, true).is_none(), "|Δ|=25 应拒绝");
+    assert!(
+        aes::decrypt(&cipher, secret, 125, true).is_none(),
+        "|Δ|=25 应拒绝"
+    );
     assert!(
         aes::decrypt(&cipher, secret, 75, true).is_none(),
         "|Δ|=25（过去方向）应拒绝"
@@ -935,11 +992,7 @@ fn f5_reconnect_backoff_bounds_deterministic() {
         assert_eq!(reconnect_base_secs(attempt as u32), *expected);
     }
     for attempt in 6..=20u32 {
-        assert_eq!(
-            reconnect_base_secs(attempt),
-            30,
-            "超出表长按最后一档封顶"
-        );
+        assert_eq!(reconnect_base_secs(attempt), 30, "超出表长按最后一档封顶");
     }
     let bases: Vec<u64> = (0..=10u32).map(reconnect_base_secs).collect();
     assert!(
@@ -1041,7 +1094,11 @@ async fn f6_ingest_pulled_gap_meta_lifecycle() {
             .expect("gap_before");
     assert_eq!(gap_flag, 1, "断层消息应落 gap_before=1");
     assert_eq!(session.read_head(), 105, "成功轮次 read_head 推进");
-    assert_eq!(db.read_head().await.expect("db head"), 105, "库值游标同步推进");
+    assert_eq!(
+        db.read_head().await.expect("db head"),
+        105,
+        "库值游标同步推进"
+    );
     // 连续：105 → 106 → 不新增 gap
     engine
         .ingest_pulled(pull_result(vec![pb_message(106, "echo_bot", "m106")], 106))
@@ -1151,7 +1208,10 @@ async fn f7_v3_to_v4_upgrade_backup_data_checksums() {
             .fetch_all(db.pool())
             .await
             .expect("tables");
-    assert!(tables.iter().any(|name| name == "outbox"), "v4 应建 outbox 表");
+    assert!(
+        tables.iter().any(|name| name == "outbox"),
+        "v4 应建 outbox 表"
+    );
     // 0001-0003 checksum 不变（R8：历史脚本不被改写），新增第 4 条记录
     let checksums_after: Vec<(i64, String)> =
         sqlx::query("SELECT version, checksum FROM _wf_migrations ORDER BY version")
@@ -1258,8 +1318,15 @@ async fn f8_headless_store_exit5_unwritable_data_dir() {
         "开库失败应退出码 5：stdout={} stderr={}",
         run.stdout, run.stderr
     );
-    assert!(run.stderr.contains("store"), "stderr 应报存储错误类别：{}", run.stderr);
-    assert!(!run.stdout.contains("conversations ok"), "失败路径不得有成功输出");
+    assert!(
+        run.stderr.contains("store"),
+        "stderr 应报存储错误类别：{}",
+        run.stderr
+    );
+    assert!(
+        !run.stdout.contains("conversations ok"),
+        "失败路径不得有成功输出"
+    );
 }
 
 /// 本地子命令 conversations/history/unread/profile：预置种子库 → 全部 exit 0 且计数正确。
@@ -1329,9 +1396,21 @@ async fn f8_headless_local_subcommands_exit0_seeded_db() {
         "本地子命令应全成功：stdout={} stderr={}",
         run.stdout, run.stderr
     );
-    assert!(run.stdout.contains("conversations ok: count=1"), "会话计数: {}", run.stdout);
-    assert!(run.stdout.contains("messages=1"), "历史计数: {}", run.stdout);
-    assert!(run.stdout.contains("unread ok: total=1"), "未读合计: {}", run.stdout);
+    assert!(
+        run.stdout.contains("conversations ok: count=1"),
+        "会话计数: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("messages=1"),
+        "历史计数: {}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("unread ok: total=1"),
+        "未读合计: {}",
+        run.stdout
+    );
     assert!(
         run.stdout.contains("profile ok: users=1 groups=1"),
         "资料计数: {}",
@@ -1344,8 +1423,16 @@ async fn f8_headless_local_subcommands_exit0_seeded_db() {
 async fn f8_headless_ingest_usage_errors_exit6() {
     for args in [vec!["ingest"], vec!["ingest", "abc"], vec!["ingest", "0"]] {
         let run = run_headless(&[], &args).await;
-        assert_eq!(run.code, 6, "args={args:?} 应退出码 6：stderr={}", run.stderr);
-        assert!(run.stderr.contains("ingest"), "应回显 ingest 错误：{}", run.stderr);
+        assert_eq!(
+            run.code, 6,
+            "args={args:?} 应退出码 6：stderr={}",
+            run.stderr
+        );
+        assert!(
+            run.stderr.contains("ingest"),
+            "应回显 ingest 错误：{}",
+            run.stderr
+        );
     }
 }
 
@@ -1357,12 +1444,20 @@ async fn f8_ipc_command_bad_args_protocol_error() {
         .await
         .expect_err("非法 beforeSeq 应报错");
     assert_eq!(err.code, "protocol");
-    assert!(err.message.contains("beforeSeq"), "错误应指明参数：{}", err.message);
+    assert!(
+        err.message.contains("beforeSeq"),
+        "错误应指明参数：{}",
+        err.message
+    );
     let err = mark_read(&db, 0, "echo_bot", 0, "xyz".to_string())
         .await
         .expect_err("非法 readSeq 应报错");
     assert_eq!(err.code, "protocol");
-    assert!(err.message.contains("readSeq"), "错误应指明参数：{}", err.message);
+    assert!(
+        err.message.contains("readSeq"),
+        "错误应指明参数：{}",
+        err.message
+    );
 }
 
 /// list_messages 分页契约：has_more=len==limit、seq 升序、before_seq 游标取更早一页。
@@ -1415,8 +1510,14 @@ async fn f8_ipc_list_messages_has_more_and_cursor() {
 #[test]
 fn f8_ipc_dto_json_snapshots() {
     let unread = UnreadDto { total: 7 };
-    assert_eq!(serde_json::to_string(&unread).expect("json"), r#"{"total":7}"#);
-    let counts = ProfileCountDto { users: 2, groups: 1 };
+    assert_eq!(
+        serde_json::to_string(&unread).expect("json"),
+        r#"{"total":7}"#
+    );
+    let counts = ProfileCountDto {
+        users: 2,
+        groups: 1,
+    };
     assert_eq!(
         serde_json::to_string(&counts).expect("json"),
         r#"{"users":2,"groups":1}"#

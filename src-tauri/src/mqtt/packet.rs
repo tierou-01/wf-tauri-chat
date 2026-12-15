@@ -321,7 +321,13 @@ impl PacketIdAllocator {
         let mut candidate = self.next;
         for _ in 0..0xffff {
             let id = candidate;
-            candidate = if candidate >= 0xffff { 1 } else { candidate + 1 };
+            // WF-CUSTOM: u16 上界即 0xffff，`>= 0xffff` 与 `== 0xffff` 等价（clippy
+            // absurd_extreme_comparisons）；回绕语义不变。 [2026-12]
+            candidate = if candidate == 0xffff {
+                1
+            } else {
+                candidate + 1
+            };
             if !in_use(id) {
                 self.next = candidate;
                 return Ok(id);

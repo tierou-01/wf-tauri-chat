@@ -101,7 +101,10 @@ async fn debounce_storm_500_messages_no_backlog() {
         .iter()
         .filter(|event| matches!(event, EngineEvent::ConversationUpdated(_)))
         .count();
-    assert_eq!(stored, STORM_MESSAGES as usize, "每条消息一条 MessageStored");
+    assert_eq!(
+        stored, STORM_MESSAGES as usize,
+        "每条消息一条 MessageStored"
+    );
     assert_eq!(
         updated, STORM_MESSAGES as usize,
         "每条消息一条 ConversationUpdated"

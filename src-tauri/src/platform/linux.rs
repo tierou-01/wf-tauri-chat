@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::menu::{Menu, MenuItem};
 use tauri::Manager;
+use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
@@ -123,8 +123,7 @@ impl DesktopIntegration for LinuxPlatform {
     }
 
     fn export_diagnostics(&self, into: &Path) -> Result<PathBuf, PlatformError> {
-        std::fs::create_dir_all(into)
-            .map_err(|err| PlatformError::Diagnostics(err.to_string()))?;
+        std::fs::create_dir_all(into).map_err(|err| PlatformError::Diagnostics(err.to_string()))?;
         let path = into.join(format!("wf-diagnostics-{}.json", now_ms()));
         // WF-CUSTOM: 脱敏——只写版本/平台/缓存目录，不含 token/secret/内容明文 [2026-12]
         let payload = serde_json::json!({
@@ -134,8 +133,7 @@ impl DesktopIntegration for LinuxPlatform {
         });
         let text = serde_json::to_string_pretty(&payload)
             .map_err(|err| PlatformError::Diagnostics(err.to_string()))?;
-        std::fs::write(&path, text)
-            .map_err(|err| PlatformError::Diagnostics(err.to_string()))?;
+        std::fs::write(&path, text).map_err(|err| PlatformError::Diagnostics(err.to_string()))?;
         Ok(path)
     }
 }

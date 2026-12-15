@@ -140,7 +140,9 @@ async fn gap_detection_marks_and_records_meta() {
         EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000))),
     );
     // 建立会话 last_message_id=100
-    engine.ingest_batch(&[pb_message(100, "echo_bot", "base")]).await;
+    engine
+        .ingest_batch(&[pb_message(100, "echo_bot", "base")])
+        .await;
     let key = ConvKey::new(0, "echo_bot", 0);
     let row = wf_tauri_chat_lib::store::conversation::ConversationStore::get(&db, key.clone())
         .await
@@ -149,8 +151,12 @@ async fn gap_detection_marks_and_records_meta() {
     assert_eq!(row.last_message_id, 100);
 
     // 断层：105 != 100+1 -> gap
-    engine.ingest_batch(&[pb_message(105, "echo_bot", "gap")]).await;
-    let page = MessageStore::page(&db, key.clone(), None, 10).await.expect("page");
+    engine
+        .ingest_batch(&[pb_message(105, "echo_bot", "gap")])
+        .await;
+    let page = MessageStore::page(&db, key.clone(), None, 10)
+        .await
+        .expect("page");
     let gap = page
         .iter()
         .find(|message| message.message_id == Some(105))
@@ -160,12 +166,20 @@ async fn gap_detection_marks_and_records_meta() {
         db.meta_get(META_GAP_EVENTS).await.expect("meta").as_deref(),
         Some("1")
     );
-    let last = db.meta_get(META_GAP_LAST).await.expect("meta").expect("last");
+    let last = db
+        .meta_get(META_GAP_LAST)
+        .await
+        .expect("meta")
+        .expect("last");
     assert!(last.contains("105"));
 
     // 连续：101 == 100+1 -> 不置位
-    engine.ingest_batch(&[pb_message(101, "echo_bot", "cont")]).await;
-    let page = MessageStore::page(&db, key.clone(), None, 10).await.expect("page");
+    engine
+        .ingest_batch(&[pb_message(101, "echo_bot", "cont")])
+        .await;
+    let page = MessageStore::page(&db, key.clone(), None, 10)
+        .await
+        .expect("page");
     let cont = page
         .iter()
         .find(|message| message.message_id == Some(101))
@@ -187,7 +201,9 @@ async fn gap_only_first_message_per_conversation() {
         Arc::clone(&db),
         EngineConfig::new("SYNTH-user", Arc::new(FixedClock::new(1000))),
     );
-    engine.ingest_batch(&[pb_message(100, "echo_bot", "base")]).await;
+    engine
+        .ingest_batch(&[pb_message(100, "echo_bot", "base")])
+        .await;
     engine
         .ingest_batch(&[
             pb_message(105, "echo_bot", "first"),
@@ -223,7 +239,9 @@ async fn incremental_ingest_does_not_interfere_with_page_cursor() {
         .collect();
     engine.ingest_batch(&batch).await;
     let key = ConvKey::new(0, "echo_bot", 0);
-    let page = MessageStore::page(&db, key.clone(), None, 10).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), None, 10)
+        .await
+        .expect("page");
     assert_eq!(page.len(), 10);
     let before = page.first().and_then(|message| message.seq);
     // 增量 21..=30 直接落库
@@ -232,9 +250,14 @@ async fn incremental_ingest_does_not_interfere_with_page_cursor() {
         .collect();
     engine.ingest_batch(&batch).await;
     // 旧游标翻页仍取更早的页，不受增量影响
-    let page = MessageStore::page(&db, key.clone(), before, 10).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), before, 10)
+        .await
+        .expect("page");
     assert_eq!(page.len(), 10);
-    assert!(page.iter().all(|message| message.seq.expect("seq") < before.expect("before")));
+    assert!(
+        page.iter()
+            .all(|message| message.seq.expect("seq") < before.expect("before"))
+    );
     // 最新页包含增量
     let page = MessageStore::page(&db, key, None, 10).await.expect("page");
     assert_eq!(page.len(), 10);
@@ -251,14 +274,20 @@ async fn page_boundaries() {
             .expect("insert");
     }
     let key = ConvKey::new(0, "echo_bot", 0);
-    let page = MessageStore::page(&db, key.clone(), None, 10).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), None, 10)
+        .await
+        .expect("page");
     assert_eq!(page.len(), 3);
-    let page = MessageStore::page(&db, key.clone(), None, 0).await.expect("page");
+    let page = MessageStore::page(&db, key.clone(), None, 0)
+        .await
+        .expect("page");
     assert!(page.is_empty());
     let page = MessageStore::page(&db, ConvKey::new(0, "missing", 0), None, 10)
         .await
         .expect("page");
     assert!(page.is_empty());
-    let page = MessageStore::page(&db, key, Some(1), 10).await.expect("page");
+    let page = MessageStore::page(&db, key, Some(1), 10)
+        .await
+        .expect("page");
     assert!(page.is_empty());
 }

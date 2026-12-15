@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tempfile::tempdir;
-use wf_tauri_chat_lib::config::{Config, ConfigError, AES_KEY_LEN_128, AES_KEY_LEN_256};
+use wf_tauri_chat_lib::config::{AES_KEY_LEN_128, AES_KEY_LEN_256, Config, ConfigError};
 
 fn write_config(dir: &Path, body: &str, mode: u32) -> PathBuf {
     let path = dir.join("config.json");
@@ -133,8 +133,8 @@ fn demo_host_url_forms_rejected() {
 #[test]
 fn non_demo_host_not_rejected() {
     for host in ["im.wf-im.local", "http://im.wf-im.local:8888"] {
-        let cfg = Config::load_from(None, &env(&[("WF_IM_HOST", host)]))
-            .expect("非演示 host 应通过");
+        let cfg =
+            Config::load_from(None, &env(&[("WF_IM_HOST", host)])).expect("非演示 host 应通过");
         assert_eq!(cfg.im_host, host);
     }
 
@@ -148,8 +148,12 @@ fn non_demo_host_not_rejected() {
 /// 非法端口/平台 -> 拒绝
 #[test]
 fn invalid_env_number_rejected() {
-    let err = Config::load_from(None, &env(&[("WF_IM_PORT", "abc")])).expect_err("非法端口应被拒绝");
-    assert!(matches!(err, ConfigError::InvalidEnvNumber { key: "WF_IM_PORT" }));
+    let err =
+        Config::load_from(None, &env(&[("WF_IM_PORT", "abc")])).expect_err("非法端口应被拒绝");
+    assert!(matches!(
+        err,
+        ConfigError::InvalidEnvNumber { key: "WF_IM_PORT" }
+    ));
 
     let dir = tempdir().expect("tempdir");
     let path = write_config(dir.path(), r#"{"platform":5}"#, 0o600);
@@ -177,7 +181,12 @@ fn aes_key_len_env_switch_and_fail_fast() {
         let err = Config::load_from(None, &env(&[("WF_AES_KEY_LEN", bad)]))
             .expect_err("非法 WF_AES_KEY_LEN 应被拒绝");
         assert!(
-            matches!(err, ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" }),
+            matches!(
+                err,
+                ConfigError::InvalidEnvNumber {
+                    key: "WF_AES_KEY_LEN"
+                }
+            ),
             "{bad} 应走 InvalidEnvNumber(WF_AES_KEY_LEN)"
         );
     }
@@ -191,23 +200,27 @@ fn aes_key_len_file_and_env_precedence() {
     let cfg = Config::load_from(Some(&path), &HashMap::new()).expect("aesKeyLen=32 应通过");
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_256);
 
-    let cfg = Config::load_from(
-        Some(&path),
-        &env(&[("WF_AES_KEY_LEN", "16")]),
-    )
-    .expect("env 覆盖文件应通过");
+    let cfg = Config::load_from(Some(&path), &env(&[("WF_AES_KEY_LEN", "16")]))
+        .expect("env 覆盖文件应通过");
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_128);
 
     let bad = write_config(dir.path(), r#"{"aesKeyLen":24}"#, 0o600);
     let err = Config::load_from(Some(&bad), &HashMap::new()).expect_err("aesKeyLen=24 应被拒绝");
-    assert!(matches!(err, ConfigError::InvalidEnvNumber { key: "aesKeyLen" }));
+    assert!(matches!(
+        err,
+        ConfigError::InvalidEnvNumber { key: "aesKeyLen" }
+    ));
 
     // WF-CUSTOM: DEF-I-I03 文件值以 i64 承接——负数/256+ 越界统一 InvalidEnvNumber{aesKeyLen}，
     // 字符串类型错误仍走 ParseFile [2026-12]
-    for body in [r#"{"aesKeyLen":-1}"#, r#"{"aesKeyLen":256}"#, r#"{"aesKeyLen":9999}"#] {
+    for body in [
+        r#"{"aesKeyLen":-1}"#,
+        r#"{"aesKeyLen":256}"#,
+        r#"{"aesKeyLen":9999}"#,
+    ] {
         let path = write_config(dir.path(), body, 0o600);
-        let err = Config::load_from(Some(&path), &HashMap::new())
-            .expect_err(&format!("{body} 应被拒绝"));
+        let err =
+            Config::load_from(Some(&path), &HashMap::new()).expect_err(&format!("{body} 应被拒绝"));
         assert!(
             matches!(err, ConfigError::InvalidEnvNumber { key: "aesKeyLen" }),
             "{body} 应走 InvalidEnvNumber(aesKeyLen)，实际 {err:?}"

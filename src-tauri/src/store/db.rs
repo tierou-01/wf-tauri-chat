@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 use sqlx::Row;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
 
 use crate::store::error::StoreError;
 
@@ -92,15 +92,15 @@ impl Db {
     /// WF-CUSTOM: 0700 只对本次新建的目录生效（create_dir_all 前记录父目录是否已存在），
     /// 已存在目录不动，避免 chmod 波及用户既有目录；WF_DATA_DIR 应指向专用目录 [M2-T11]
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                let existed = parent.exists();
-                std::fs::create_dir_all(parent).map_err(|_| StoreError::Io {
-                    path: parent.to_path_buf(),
-                })?;
-                if !existed {
-                    set_dir_mode(parent, 0o700)?;
-                }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let existed = parent.exists();
+            std::fs::create_dir_all(parent).map_err(|_| StoreError::Io {
+                path: parent.to_path_buf(),
+            })?;
+            if !existed {
+                set_dir_mode(parent, 0o700)?;
             }
         }
         let options = SqliteConnectOptions::new()
@@ -158,10 +158,7 @@ impl Db {
     }
 
     /// 纯函数：数据目录优先级（供测试注入，不读环境）。
-    pub fn data_dir_with(
-        env_override: Option<PathBuf>,
-        base: Option<PathBuf>,
-    ) -> Option<PathBuf> {
+    pub fn data_dir_with(env_override: Option<PathBuf>, base: Option<PathBuf>) -> Option<PathBuf> {
         env_override.or(base)
     }
 

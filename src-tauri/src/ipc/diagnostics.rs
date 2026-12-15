@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::ipc::dto::ConnStateDto;
 use crate::store::conversation::ConversationStore;
@@ -92,7 +92,7 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
             && bytes[index..index + needle_bytes.len()]
                 .iter()
                 .zip(needle_bytes)
-                .all(|(left, right)| left.to_ascii_lowercase() == right.to_ascii_lowercase());
+                .all(|(left, right)| left.eq_ignore_ascii_case(right));
         if matched {
             out.push_str(replacement);
             index += needle_bytes.len();
@@ -174,8 +174,7 @@ pub fn write_diagnostics(dir: &Path, payload: &Value) -> Result<PathBuf, Diagnos
 pub fn write_diagnostics_at(path: &Path, payload: &Value) -> Result<PathBuf, DiagnosticsError> {
     let text = serde_json::to_string_pretty(payload)
         .map_err(|err| DiagnosticsError::new(format!("序列化失败: {err}")))?;
-    std::fs::write(path, text)
-        .map_err(|err| DiagnosticsError::new(format!("写入失败: {err}")))?;
+    std::fs::write(path, text).map_err(|err| DiagnosticsError::new(format!("写入失败: {err}")))?;
     Ok(path.to_path_buf())
 }
 

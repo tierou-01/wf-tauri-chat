@@ -1,8 +1,8 @@
 // WF-CUSTOM: 发送队列（Sending 占位/ack 回填/失败标记/resend 取项；禁止自动重试策略 M3） [M2-T16]
 // 边界：只维护 messages.status/message_id/error_code 与 outbox.retry_count，不发网络请求；
 // 幂等权威仍是 messages.message_id UNIQUE + ON CONFLICT(message_id) DO NOTHING（R3）。
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 
 use crate::store::db::Db;
 use crate::store::error::{StoreError, StoreErrorKind};
@@ -89,13 +89,11 @@ impl OutboxStore {
             return Err(StoreError::NotFound);
         }
         // WF-CUSTOM: 幂等权威在 DB UNIQUE——同 id 已有行（MP 先到）时删除占位行，避免二次入库 [M2-T12]
-        let conflict = sqlx::query(
-            "SELECT seq FROM messages WHERE message_id = ? AND seq <> ?",
-        )
-        .bind(message_id as i64)
-        .bind(seq)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let conflict = sqlx::query("SELECT seq FROM messages WHERE message_id = ? AND seq <> ?")
+            .bind(message_id as i64)
+            .bind(seq)
+            .fetch_optional(&mut *tx)
+            .await?;
         if conflict.is_some() {
             sqlx::query("DELETE FROM messages WHERE seq = ?")
                 .bind(seq)
@@ -177,13 +175,11 @@ impl OutboxStore {
     /// 写前被 ack 成 Sent 的行不再被取项）。竞态语义：Failed(2)→Sending(0) 的翻转是原子的；
     /// 对已是 Sending(0) 的行，值不变的 UPDATE 无法区分并发取项，仍由调用方单飞约束兜底 [M2-F4]
     pub async fn resend_take(db: &Db, seq: i64) -> Result<OutboxEntry, StoreError> {
-        let gate = sqlx::query(
-            "UPDATE messages SET status = ? WHERE seq = ? AND status IN (0, 2)",
-        )
-        .bind(MsgStatus::Sending.as_i32())
-        .bind(seq)
-        .execute(db.pool())
-        .await?;
+        let gate = sqlx::query("UPDATE messages SET status = ? WHERE seq = ? AND status IN (0, 2)")
+            .bind(MsgStatus::Sending.as_i32())
+            .bind(seq)
+            .execute(db.pool())
+            .await?;
         if gate.rows_affected() != 1 {
             return Err(StoreError::NotFound);
         }

@@ -4,14 +4,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
-use crate::im::auth::{login_pwd, LoginResult};
+use crate::im::auth::{LoginResult, login_pwd};
 use crate::im::error::ImError;
 use crate::im::send::Sent;
 use crate::im::session::ImSession;
 use crate::im::state::ConnState;
 use crate::ipc::dto::{
-    u64_to_string, ConnStateDto, ConversationRowDto, HistoryPageDto, ProfileCountDto,
-    StoredMessageDto, UnreadDto,
+    ConnStateDto, ConversationRowDto, HistoryPageDto, ProfileCountDto, StoredMessageDto, UnreadDto,
+    u64_to_string,
 };
 use crate::store::conversation::{ConvKey, ConversationStore};
 use crate::store::cred::Cred;
@@ -141,7 +141,9 @@ pub async fn login(cfg: &Config, cred: &Cred) -> Result<LoginReply, IpcError> {
 
 /// connect：登录 + CONNECT + CONNACK 尾包；返回会话与 IPC 回复。
 pub async fn connect(cfg: &Config, cred: &Cred) -> Result<(ImSession, ConnectReply), IpcError> {
-    let session = ImSession::connect(cfg, cred).await.map_err(IpcError::from)?;
+    let session = ImSession::connect(cfg, cred)
+        .await
+        .map_err(IpcError::from)?;
     let reply = ConnectReply::from_session(&session);
     Ok((session, reply))
 }
@@ -153,10 +155,7 @@ pub async fn disconnect(session: &ImSession) -> Result<(), IpcError> {
 }
 
 /// send_text：发送文本消息（MS ack 双 BE64 -> IPC string）。
-pub async fn send_text(
-    session: &ImSession,
-    args: SendTextArgs,
-) -> Result<SendTextReply, IpcError> {
+pub async fn send_text(session: &ImSession, args: SendTextArgs) -> Result<SendTextReply, IpcError> {
     let sent = session
         .send_text(args.conv_type, &args.target, &args.text, args.line)
         .await

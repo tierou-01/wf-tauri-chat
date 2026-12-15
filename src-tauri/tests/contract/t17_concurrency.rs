@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
 use wf_tauri_chat_lib::im::auth::LoginResult;
@@ -47,7 +47,13 @@ async fn session(broker: &MockBroker, secret: &str) -> Arc<ImSession> {
     } else {
         ConnectAckPayload::decode(&ack.payload).expect("CONNACK 尾包解码")
     };
-    Arc::new(ImSession::new(client, secret.to_string(), ack, payload, login(secret)))
+    Arc::new(ImSession::new(
+        client,
+        secret.to_string(),
+        ack,
+        payload,
+        login(secret),
+    ))
 }
 
 fn puback_data(secret: &str, data: &[u8]) -> Vec<u8> {
@@ -164,16 +170,13 @@ async fn s3_lock_narrowing_three_concurrent_requests() {
     let session = session(&broker, secret).await;
 
     let started = tokio::time::Instant::now();
-    let (mp, upui, gpgi) = tokio::time::timeout(
-        Duration::from_secs(5),
-        async {
-            tokio::join!(
-                session.request("MP", b"SYNTH-mp"),
-                session.request("UPUI", b"SYNTH-upui"),
-                session.request("GPGI", b"SYNTH-gpgi"),
-            )
-        },
-    )
+    let (mp, upui, gpgi) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            session.request("MP", b"SYNTH-mp"),
+            session.request("UPUI", b"SYNTH-upui"),
+            session.request("GPGI", b"SYNTH-gpgi"),
+        )
+    })
     .await
     .expect("并发 3 请求应在 5s 内完成（无死锁）");
     let elapsed = started.elapsed();

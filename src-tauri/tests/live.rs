@@ -96,7 +96,9 @@ fn live_config() -> Option<Config> {
 #[ignore]
 async fn live_connect_smoke() {
     let Some((mobile, password)) = load_test_cred() else {
-        eprintln!("跳过 live_connect_smoke：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
+        eprintln!(
+            "跳过 live_connect_smoke：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件"
+        );
         return;
     };
     let Some(cfg) = live_config() else {
@@ -132,7 +134,9 @@ async fn live_connect_smoke() {
 #[ignore]
 async fn live_login_connect() {
     let Some((mobile, password)) = load_test_cred() else {
-        eprintln!("跳过 live_login_connect：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
+        eprintln!(
+            "跳过 live_login_connect：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件"
+        );
         return;
     };
     let Some(cfg) = live_config() else {
@@ -142,7 +146,9 @@ async fn live_login_connect() {
     // WF-CUSTOM: clientId 带用例名后缀，避免与 live_connect_smoke 同 clientId 互踢 [B8]
     let client_id = format!("wftauri-{}-session", std::process::id());
     let cred = Cred::new(mobile, password, client_id);
-    let session = ImSession::connect(&cfg, &cred).await.expect("登录+连接失败");
+    let session = ImSession::connect(&cfg, &cred)
+        .await
+        .expect("登录+连接失败");
     assert_eq!(session.conn_ack().code, 0, "CONNACK 返回码必须为 0");
     let payload = session.connect_ack_payload();
     println!(
@@ -213,7 +219,10 @@ fn admin_send_text(sender: &str, target: &str, text: &str) -> Option<(u64, i64)>
         return None;
     }
     let result = &value["result"];
-    Some((result["messageUid"].as_u64()?, result["timestamp"].as_i64()?))
+    Some((
+        result["messageUid"].as_u64()?,
+        result["timestamp"].as_i64()?,
+    ))
 }
 
 /// admin 按 messageUid 查询服务端消息。
@@ -310,7 +319,9 @@ impl Drop for Proxy {
 #[ignore]
 async fn live_e2e_text_recv() {
     let Some((mobile, password)) = load_test_cred() else {
-        eprintln!("跳过 live_e2e_text_recv：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
+        eprintln!(
+            "跳过 live_e2e_text_recv：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件"
+        );
         return;
     };
     let Some(cfg) = live_config() else {
@@ -375,7 +386,9 @@ async fn live_e2e_text_recv() {
 #[ignore]
 async fn live_e2e_text_send() {
     let Some((mobile, password)) = load_test_cred() else {
-        eprintln!("跳过 live_e2e_text_send：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
+        eprintln!(
+            "跳过 live_e2e_text_send：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件"
+        );
         return;
     };
     let Some(cfg) = live_config() else {
@@ -485,7 +498,9 @@ async fn live_rofl_kicked() {
 #[ignore]
 async fn live_reconnect_incremental() {
     let Some((mobile, password)) = load_test_cred() else {
-        eprintln!("跳过 live_reconnect_incremental：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件");
+        eprintln!(
+            "跳过 live_reconnect_incremental：未提供 WF_TEST_MOBILE/WF_TEST_PASSWORD 或 0600 凭据文件"
+        );
         return;
     };
     let Some(mut cfg) = live_config() else {
@@ -493,7 +508,9 @@ async fn live_reconnect_incremental() {
         return;
     };
     if !admin_available() {
-        eprintln!("跳过 live_reconnect_incremental：Server API 不可用（wf-im-admin.sh / admin 端口）");
+        eprintln!(
+            "跳过 live_reconnect_incremental：Server API 不可用（wf-im-admin.sh / admin 端口）"
+        );
         return;
     }
     let target_host = cfg.im_host.clone();

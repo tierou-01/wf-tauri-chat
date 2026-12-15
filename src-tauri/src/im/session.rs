@@ -4,20 +4,20 @@
 //   - PUBACK 尾包 = [errorCode 1B][AES(data, secret)]，仅 GETTOKEN 用内置默认 key；
 //   - CONNACK 尾包 = ConnectAckPayload（protobuf，全 optional）。
 // Batch C（pull_messages/send_text/push）在 pull.rs/send.rs/push.rs 以 impl 扩展。
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use tokio::sync::mpsc;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::mpsc;
 
 use crate::config::Config;
 use crate::crypto::aes;
-use crate::im::auth::{build_connect_password, login_pwd, LoginResult};
+use crate::im::auth::{LoginResult, build_connect_password, login_pwd};
 use crate::im::clock::{Clock, SystemClock};
 use crate::im::error::{AuthError, ImError};
-use crate::im::pull::{SeenLru, SEEN_LRU_CAPACITY};
+use crate::im::pull::{SEEN_LRU_CAPACITY, SeenLru};
 use crate::im::state::{ConnState, SessionState};
 use crate::mqtt::client::{ClientEvent, ConnectOpts, MqttClient};
 use crate::mqtt::packet::ConnAck;
@@ -322,16 +322,16 @@ impl ImSession {
             };
             guard.clone()
         };
-        if let Some(db) = db {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    // WF-CUSTOM: 后台写同样只前进（读旧值取 max），与显式 persist 双写序收敛 [M2-T11]
-                    if let Ok(stored) = db.read_head().await {
-                        let head = head.max(stored);
-                        let _ = db.set_read_head(head).await;
-                    }
-                });
-            }
+        if let Some(db) = db
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                // WF-CUSTOM: 后台写同样只前进（读旧值取 max），与显式 persist 双写序收敛 [M2-T11]
+                if let Ok(stored) = db.read_head().await {
+                    let head = head.max(stored);
+                    let _ = db.set_read_head(head).await;
+                }
+            });
         }
     }
 

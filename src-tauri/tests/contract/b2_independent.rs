@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use httpmock::prelude::*;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,15 +29,15 @@ mod common;
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{build_connect_password_at, login_pwd, LoginResult};
+use wf_tauri_chat_lib::im::auth::{LoginResult, build_connect_password_at, login_pwd};
 use wf_tauri_chat_lib::im::error::{AuthError, ImError};
-use wf_tauri_chat_lib::im::session::{ImSession, GETTOKEN_TOPIC};
+use wf_tauri_chat_lib::im::session::{GETTOKEN_TOPIC, ImSession};
 use wf_tauri_chat_lib::mqtt::client::{
-    reconnect_base_secs, reconnect_delay, ClientEvent, ConnectOpts, MqttClient,
-    RECONNECT_BACKOFF_SECS, RECONNECT_JITTER_RATIO,
+    ClientEvent, ConnectOpts, MqttClient, RECONNECT_BACKOFF_SECS, RECONNECT_JITTER_RATIO,
+    reconnect_base_secs, reconnect_delay,
 };
 use wf_tauri_chat_lib::mqtt::codec::Decoder;
-use wf_tauri_chat_lib::mqtt::packet::{encode, ConnAck, Packet, PacketIdAllocator, PubAck};
+use wf_tauri_chat_lib::mqtt::packet::{ConnAck, Packet, PacketIdAllocator, PubAck, encode};
 use wf_tauri_chat_lib::pb::msgs::ConnectAckPayload;
 use wf_tauri_chat_lib::store::cred::{Cred, CredStore, InMemoryCredStore};
 
@@ -158,7 +158,11 @@ fn drain_events(client: &mut MqttClient) -> Vec<ClientEvent> {
     out
 }
 
-async fn wait_for_event<F>(client: &mut MqttClient, timeout: Duration, pred: F) -> Option<ClientEvent>
+async fn wait_for_event<F>(
+    client: &mut MqttClient,
+    timeout: Duration,
+    pred: F,
+) -> Option<ClientEvent>
 where
     F: Fn(&ClientEvent) -> bool,
 {
@@ -256,7 +260,9 @@ struct ScriptedBroker {
 
 impl ScriptedBroker {
     async fn start(behavior: BrokerBehavior) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("mock broker bind");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("mock broker bind");
         let addr = listener.local_addr().expect("mock broker addr");
         let received = Arc::new(Mutex::new(Vec::new()));
         let connect_count = Arc::new(AtomicU64::new(0));
@@ -293,9 +299,7 @@ impl ScriptedBroker {
                 let behavior = behavior.clone();
                 let recv = recv.clone();
                 let (cc, pc, puc) = counts.clone();
-                tokio::spawn(handle_connection(
-                    stream, behavior, recv, rx, cc, pc, puc,
-                ));
+                tokio::spawn(handle_connection(stream, behavior, recv, rx, cc, pc, puc));
             }
         });
         Self {
@@ -588,7 +592,11 @@ async fn d2_request_error_code_passthrough_and_display() {
             assert!(err.to_string().contains("未实现"), "实际 {}", err);
         }
         if code == 99 {
-            assert!(err.to_string().contains("服务端错误"), "未知码应落通用文案: {}", err);
+            assert!(
+                err.to_string().contains("服务端错误"),
+                "未知码应落通用文案: {}",
+                err
+            );
         }
     }
 }
@@ -616,7 +624,10 @@ async fn d2_request_wrong_key_ciphertext_maps_token_expired() {
     })
     .await;
     let session = make_session_with_broker(&broker, "B2-secret").await;
-    let err = session.request("MP", b"req").await.expect_err("垃圾体应失败");
+    let err = session
+        .request("MP", b"req")
+        .await
+        .expect_err("垃圾体应失败");
     assert_eq!(err, ImError::Auth(AuthError::TokenExpired), "实际 {err:?}");
 }
 
@@ -668,7 +679,11 @@ fn d3_packet_id_allocator_wraps_ffff_to_one() {
         last = alloc.next_id(|_| false).expect("分配");
     }
     assert_eq!(last, 0xffff, "第 65535 次分配应为 0xffff");
-    assert_eq!(alloc.next_id(|_| false).expect("分配"), 1, "0xffff 之后必须回绕到 1");
+    assert_eq!(
+        alloc.next_id(|_| false).expect("分配"),
+        1,
+        "0xffff 之后必须回绕到 1"
+    );
     assert_eq!(alloc.next_id(|_| false).expect("分配"), 2, "回绕后继续递增");
 }
 
@@ -724,7 +739,10 @@ async fn d3_late_puback_after_timeout_not_mispaired() {
 async fn d3_puback_with_wrong_id_does_not_complete_request() {
     let broker = ScriptedBroker::start(BrokerBehavior::default()).await;
     let mut client = MqttClient::new();
-    client.connect(b2_connect_opts(broker.addr())).await.expect("CONNECT");
+    client
+        .connect(b2_connect_opts(broker.addr()))
+        .await
+        .expect("CONNECT");
     let client = Arc::new(client);
 
     let cl = client.clone();
@@ -764,7 +782,10 @@ async fn d3_puback_with_wrong_id_does_not_complete_request() {
 async fn d3_concurrent_publishes_pair_by_id_under_reorder() {
     let broker = ScriptedBroker::start(BrokerBehavior::default()).await;
     let mut client = MqttClient::new();
-    client.connect(b2_connect_opts(broker.addr())).await.expect("CONNECT");
+    client
+        .connect(b2_connect_opts(broker.addr()))
+        .await
+        .expect("CONNECT");
     let client = Arc::new(client);
 
     let c1 = client.clone();
@@ -826,7 +847,10 @@ async fn d3_end_to_end_packet_id_wrap_ffff_to_one() {
     behavior.auto_puback.store(true, Ordering::SeqCst);
     let broker = ScriptedBroker::start(behavior).await;
     let mut client = MqttClient::new();
-    client.connect(b2_connect_opts(broker.addr())).await.expect("CONNECT");
+    client
+        .connect(b2_connect_opts(broker.addr()))
+        .await
+        .expect("CONNECT");
 
     for i in 0..=0xffffu16 {
         let resp = client
@@ -871,12 +895,17 @@ async fn d4_pingresp_in_time_keeps_connection() {
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert!(client.is_connected(), "PINGRESP 及时不应判半开");
     assert_eq!(broker.connect_count(), 1, "不应发生重连");
-    assert!(broker.ping_count() >= 2, "应已发出多次 PINGREQ，实际 {}", broker.ping_count());
+    assert!(
+        broker.ping_count() >= 2,
+        "应已发出多次 PINGREQ，实际 {}",
+        broker.ping_count()
+    );
     let events = drain_events(&mut client);
     assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, ClientEvent::Reconnecting { .. } | ClientEvent::Disconnected)),
+        !events.iter().any(|e| matches!(
+            e,
+            ClientEvent::Reconnecting { .. } | ClientEvent::Disconnected
+        )),
         "不应有重连/断开事件: {events:?}"
     );
 }
@@ -1117,7 +1146,10 @@ async fn d6_login_pwd_code_nonzero_maps_protocol() {
     match err {
         ImError::Protocol(reason) => {
             assert!(reason.contains("code=230"), "实际 {reason}");
-            assert!(reason.contains("密码错误次数过多"), "应携带 message: {reason}");
+            assert!(
+                reason.contains("密码错误次数过多"),
+                "应携带 message: {reason}"
+            );
         }
         other => panic!("期望 Protocol，实际 {other:?}"),
     }
@@ -1130,7 +1162,8 @@ async fn d6_login_pwd_missing_result_maps_protocol() {
     let server = MockServer::start();
     let mock = server.mock(|when, then| {
         when.method(POST).path("/login_pwd");
-        then.status(200).json_body(json!({"code": 0, "message": "ok"}));
+        then.status(200)
+            .json_body(json!({"code": 0, "message": "ok"}));
     });
     let cfg = session_config(server.base_url(), 1883);
     let cred = Cred::new("B2-mobile", "B2-password", "B2-client");
@@ -1291,7 +1324,10 @@ fn d8_cred_debug_redacts_password_mobile_and_store() {
             "password 明文不得出现: {dbg}"
         );
         assert!(dbg.contains("***"), "password 应显示 ***: {dbg}");
-        assert!(dbg.contains("B2-client-0001"), "client_id 非机密可显示: {dbg}");
+        assert!(
+            dbg.contains("B2-client-0001"),
+            "client_id 非机密可显示: {dbg}"
+        );
     }
     let mut store = InMemoryCredStore::new();
     store.set(cred);
@@ -1318,7 +1354,10 @@ fn d8_im_token_debug_redacted_normal_and_pretty() {
             "完整 str_token 不得出现: {dbg}"
         );
         assert!(dbg.contains("***"), "secret/db_secret 应显示 ***: {dbg}");
-        assert!(dbg.contains("B2-str..."), "str_token 只显示前 6 字符: {dbg}");
+        assert!(
+            dbg.contains("B2-str..."),
+            "str_token 只显示前 6 字符: {dbg}"
+        );
     }
 }
 

@@ -2,12 +2,12 @@
 use std::fs;
 
 use serde_json::Value;
+use wf_tauri_chat_lib::pb::PbError;
 use wf_tauri_chat_lib::pb::msgs::{
     ConnectAckPayload, Conversation, Message, MessageContent, NotifyMessage, PullMessageRequest,
     PullMessageResult,
 };
-use wf_tauri_chat_lib::pb::wire::{read_fields, FieldValue, Writer};
-use wf_tauri_chat_lib::pb::PbError;
+use wf_tauri_chat_lib::pb::wire::{FieldValue, Writer, read_fields};
 
 fn fixture() -> Value {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pb.json");
@@ -146,11 +146,7 @@ fn required_field_counts_and_numbers() {
     // MessageContent：type=1 共 1 个 required
     let content = MessageContent::default();
     let fields = read_fields(&content.encode()).expect("MessageContent 编码可解");
-    let required: Vec<u32> = fields
-        .iter()
-        .filter(|f| f.no == 1)
-        .map(|f| f.no)
-        .collect();
+    let required: Vec<u32> = fields.iter().filter(|f| f.no == 1).map(|f| f.no).collect();
     assert_eq!(required, vec![1], "MessageContent required 字段号");
     assert_eq!(required.len(), 1, "MessageContent required 字段数量");
 }
@@ -174,7 +170,9 @@ fn decode_rejects_malformed_input() {
     assert_eq!(read_fields(&[0x0e]), Err(PbError::UnknownWireType(6)));
     assert_eq!(read_fields(&[0x0f]), Err(PbError::UnknownWireType(7)));
     // 超长 varint（11 个续行字节）
-    let long = [0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    let long = [
+        0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01,
+    ];
     assert_eq!(read_fields(&long), Err(PbError::VarintOverflow));
 }
 
@@ -252,9 +250,7 @@ fn sanitized_messages_decode_reencode() {
         let reencoded = match id {
             "mn_notify" => NotifyMessage::decode(&bytes).expect("MN 解码").encode(),
             "ms_message" => Message::decode(&bytes).expect("MS 解码").encode(),
-            "mp_pull_result" => PullMessageResult::decode(&bytes)
-                .expect("MP 解码")
-                .encode(),
+            "mp_pull_result" => PullMessageResult::decode(&bytes).expect("MP 解码").encode(),
             "connect_ack_payload" => ConnectAckPayload::decode(&bytes)
                 .expect("CONNACK 尾包解码")
                 .encode(),

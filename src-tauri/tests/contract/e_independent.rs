@@ -11,10 +11,10 @@
 mod common;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
 use futures::future::join_all;
 
 use wf_tauri_chat_lib::crypto::aes;
@@ -33,12 +33,12 @@ use wf_tauri_chat_lib::mqtt::packet::Packet;
 use wf_tauri_chat_lib::pb::msgs::{ConnectAckPayload, Conversation, Message, MessageContent};
 use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::db::{
-    Db, DB_FILE_NAME, META_GAP_EVENTS, META_GAP_LAST, META_SELF_USER_ID,
+    DB_FILE_NAME, Db, META_GAP_EVENTS, META_GAP_LAST, META_SELF_USER_ID,
 };
 use wf_tauri_chat_lib::store::error::{StoreError, StoreErrorKind};
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 use wf_tauri_chat_lib::store::profile::{
-    GroupProfile, ProfileStore, UserProfile, GROUP_TTL_MS, NOT_FOUND_TTL_MS, USER_TTL_MS,
+    GROUP_TTL_MS, GroupProfile, NOT_FOUND_TTL_MS, ProfileStore, USER_TTL_MS, UserProfile,
 };
 
 // ---------- 通用构造辅助 ----------
@@ -177,9 +177,13 @@ async fn e1_duplicate_message_not_counted() {
         Arc::clone(&db),
         EngineConfig::new(SELF, Arc::new(FixedClock::new(1000))),
     );
-    let events = engine.ingest_batch(&[pb_message(100, "echo_bot", "hello")]).await;
+    let events = engine
+        .ingest_batch(&[pb_message(100, "echo_bot", "hello")])
+        .await;
     assert!(
-        events.iter().any(|event| matches!(event, EngineEvent::ConversationUpdated(_))),
+        events
+            .iter()
+            .any(|event| matches!(event, EngineEvent::ConversationUpdated(_))),
         "首条应有会话更新事件"
     );
     let key = ConvKey::new(0, "echo_bot", 0);
@@ -190,13 +194,19 @@ async fn e1_duplicate_message_not_counted() {
     assert_eq!(row.unread, 1);
 
     for _ in 0..2 {
-        let events = engine.ingest_batch(&[pb_message(100, "echo_bot", "hello")]).await;
+        let events = engine
+            .ingest_batch(&[pb_message(100, "echo_bot", "hello")])
+            .await;
         assert!(
-            events.iter().any(|event| matches!(event, EngineEvent::Duplicate { message_id: 100 })),
+            events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::Duplicate { message_id: 100 })),
             "重复消息应报 Duplicate 事件"
         );
         assert!(
-            !events.iter().any(|event| matches!(event, EngineEvent::ConversationUpdated(_))),
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::ConversationUpdated(_))),
             "重复消息不应再更新会话"
         );
     }
@@ -245,10 +255,22 @@ async fn e1_active_conv_not_counted() {
     ConversationStore::set_active(&db, Some(&key))
         .await
         .expect("set_active");
-    let row = apply(&db, stored(1, "c1", "other", "while-active", 0, 3, 1000), 1000).await;
+    let row = apply(
+        &db,
+        stored(1, "c1", "other", "while-active", 0, 3, 1000),
+        1000,
+    )
+    .await;
     assert_eq!(row.unread, 0, "当前打开会话不应计未读");
-    ConversationStore::set_active(&db, None).await.expect("close active");
-    let row = apply(&db, stored(2, "c1", "other", "after-close", 0, 3, 2000), 2000).await;
+    ConversationStore::set_active(&db, None)
+        .await
+        .expect("close active");
+    let row = apply(
+        &db,
+        stored(2, "c1", "other", "after-close", 0, 3, 2000),
+        2000,
+    )
+    .await;
     assert_eq!(row.unread, 1, "关闭后新消息应计未读");
 }
 
@@ -262,7 +284,15 @@ async fn e1_total_unread_equals_sum_after_mark_read() {
         for index in 0..count {
             apply(
                 &db,
-                stored(id_base + index as u64, target, "other", "m", 0, 3, 1000 + index as i64),
+                stored(
+                    id_base + index as u64,
+                    target,
+                    "other",
+                    "m",
+                    0,
+                    3,
+                    1000 + index as i64,
+                ),
                 1000 + index as i64,
             )
             .await;
@@ -281,7 +311,11 @@ async fn e1_total_unread_equals_sum_after_mark_read() {
         .expect("mark_read ca");
     let rows = ConversationStore::list(&db, 10, 0).await.expect("list");
     let total = ConversationStore::total_unread(&db).await.expect("total");
-    assert_eq!(total as u64, sum_of_list(&rows), "mark_read 后 total==Σ 恒成立");
+    assert_eq!(
+        total as u64,
+        sum_of_list(&rows),
+        "mark_read 后 total==Σ 恒成立"
+    );
     assert_eq!(total, 4, "ca 清零后总和应减 2");
 
     // 不存在会话：Ok 且不影响总和（仍置 active，便于空会话首屏）
@@ -298,25 +332,45 @@ async fn e1_read_seq_only_forward() {
     let db = Db::open_in_memory().await.expect("open");
     let key = ConvKey::new(0, "c1", 0);
     apply(&db, stored(1, "c1", "other", "m1", 0, 3, 1000), 1000).await;
-    ConversationStore::mark_read(&db, key.clone(), 10).await.expect("mark_read 10");
-    let row = ConversationStore::get(&db, key.clone()).await.expect("get").expect("row");
+    ConversationStore::mark_read(&db, key.clone(), 10)
+        .await
+        .expect("mark_read 10");
+    let row = ConversationStore::get(&db, key.clone())
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 10);
     assert_eq!(row.unread, 0);
 
     apply(&db, stored(2, "c1", "other", "m2", 0, 3, 2000), 2000).await;
-    ConversationStore::mark_read(&db, key.clone(), 5).await.expect("mark_read 5（旧）");
-    let row = ConversationStore::get(&db, key.clone()).await.expect("get").expect("row");
+    ConversationStore::mark_read(&db, key.clone(), 5)
+        .await
+        .expect("mark_read 5（旧）");
+    let row = ConversationStore::get(&db, key.clone())
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 10, "旧 mark_read 不应回退 read_seq");
     assert_eq!(row.unread, 0, "mark_read 仍应清零 unread");
 
     // mark_read 会把会话置为 active（文档行为）；模拟用户关开会话后再来新消息
-    ConversationStore::set_active(&db, None).await.expect("close active");
+    ConversationStore::set_active(&db, None)
+        .await
+        .expect("close active");
     apply(&db, stored(3, "c1", "other", "m3", 0, 3, 3000), 3000).await;
-    let row = ConversationStore::get(&db, key.clone()).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key.clone())
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 10, "新消息不应推进 read_seq");
     assert_eq!(row.unread, 1);
-    ConversationStore::mark_read(&db, key.clone(), 11).await.expect("mark_read 11");
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    ConversationStore::mark_read(&db, key.clone(), 11)
+        .await
+        .expect("mark_read 11");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 11, "更大 read_seq 应前进");
     assert_eq!(row.unread, 0);
 }
@@ -353,7 +407,10 @@ async fn e2_text_empty_searchable_uses_push() {
     text.searchable = String::new();
     text.push_content = "推送文案".to_string();
     let row = apply(&db, text, 1000).await;
-    assert_eq!(row.last_summary, "推送文案", "文本消息 searchable 空应取 push_content");
+    assert_eq!(
+        row.last_summary, "推送文案",
+        "文本消息 searchable 空应取 push_content"
+    );
 
     let mut empty = stored(2, "c1", "other", "", 0, 3, 2000);
     empty.searchable = String::new();
@@ -425,7 +482,9 @@ async fn e3_set_flags_stable_and_not_found() {
         .expect("mute b");
     let rows = ConversationStore::list(&db, 10, 0).await.expect("list");
     assert_eq!(
-        rows.iter().map(|row| row.target.as_str()).collect::<Vec<_>>(),
+        rows.iter()
+            .map(|row| row.target.as_str())
+            .collect::<Vec<_>>(),
         vec!["a", "b", "c"],
         "set mute 后顺序应稳定"
     );
@@ -440,8 +499,13 @@ async fn e3_set_flags_stable_and_not_found() {
         .expect("row");
     assert!(!row.top && row.mute, "(None,None) 不应改值");
     // 不存在会话 → NotFound
-    let result = ConversationStore::set_flags(&db, ConvKey::new(0, "ghost", 0), Some(true), None).await;
-    assert_eq!(result, Err(StoreError::NotFound), "不存在会话 set_flags 应 NotFound");
+    let result =
+        ConversationStore::set_flags(&db, ConvKey::new(0, "ghost", 0), Some(true), None).await;
+    assert_eq!(
+        result,
+        Err(StoreError::NotFound),
+        "不存在会话 set_flags 应 NotFound"
+    );
 }
 
 // ---------- 方向 4：分页与空洞 ----------
@@ -455,10 +519,14 @@ async fn e4_page_cursor_across_gap() {
         Arc::clone(&db),
         EngineConfig::new(SELF, Arc::new(FixedClock::new(1000))),
     );
-    let batch1: Vec<Message> = (1..=5u64).map(|id| pb_message(id, "echo_bot", "m")).collect();
+    let batch1: Vec<Message> = (1..=5u64)
+        .map(|id| pb_message(id, "echo_bot", "m"))
+        .collect();
     engine.ingest_batch(&batch1).await;
     // 断层：9 != 5+1 → gap
-    let batch2: Vec<Message> = (9..=12u64).map(|id| pb_message(id, "echo_bot", "m")).collect();
+    let batch2: Vec<Message> = (9..=12u64)
+        .map(|id| pb_message(id, "echo_bot", "m"))
+        .collect();
     engine.ingest_batch(&batch2).await;
 
     let key = ConvKey::new(0, "echo_bot", 0);
@@ -466,7 +534,9 @@ async fn e4_page_cursor_across_gap() {
     let mut gap_ids = Vec::new();
     let mut before: Option<i64> = None;
     loop {
-        let page = MessageStore::page(&db, key.clone(), before, 3).await.expect("page");
+        let page = MessageStore::page(&db, key.clone(), before, 3)
+            .await
+            .expect("page");
         if page.is_empty() {
             break;
         }
@@ -482,14 +552,22 @@ async fn e4_page_cursor_across_gap() {
     let mut sorted = seen_ids.clone();
     sorted.sort_unstable();
     sorted.dedup();
-    assert_eq!(sorted, vec![1, 2, 3, 4, 5, 9, 10, 11, 12], "跨 gap 翻页应无重无漏");
+    assert_eq!(
+        sorted,
+        vec![1, 2, 3, 4, 5, 9, 10, 11, 12],
+        "跨 gap 翻页应无重无漏"
+    );
     assert_eq!(seen_ids.len(), 9);
     assert_eq!(gap_ids, vec![9], "只有断层首条 9 应置 gap_before");
     assert_eq!(
         db.meta_get(META_GAP_EVENTS).await.expect("meta").as_deref(),
         Some("1")
     );
-    let last = db.meta_get(META_GAP_LAST).await.expect("meta").expect("last");
+    let last = db
+        .meta_get(META_GAP_LAST)
+        .await
+        .expect("meta")
+        .expect("last");
     assert!(last.contains('9'), "gap_last 应含断层 message_id");
 }
 
@@ -503,11 +581,25 @@ async fn e4_before_none_newest_page() {
             .expect("insert");
     }
     let key = ConvKey::new(0, "echo_bot", 0);
-    let newest = MessageStore::page(&db, key.clone(), None, 5).await.expect("page");
-    let newest_seqs: Vec<i64> = newest.iter().map(|message| message.seq.expect("seq")).collect();
-    assert_eq!(newest_seqs, vec![16, 17, 18, 19, 20], "None 应取最新一页且升序");
-    let older = MessageStore::page(&db, key.clone(), Some(16), 5).await.expect("page");
-    let older_seqs: Vec<i64> = older.iter().map(|message| message.seq.expect("seq")).collect();
+    let newest = MessageStore::page(&db, key.clone(), None, 5)
+        .await
+        .expect("page");
+    let newest_seqs: Vec<i64> = newest
+        .iter()
+        .map(|message| message.seq.expect("seq"))
+        .collect();
+    assert_eq!(
+        newest_seqs,
+        vec![16, 17, 18, 19, 20],
+        "None 应取最新一页且升序"
+    );
+    let older = MessageStore::page(&db, key.clone(), Some(16), 5)
+        .await
+        .expect("page");
+    let older_seqs: Vec<i64> = older
+        .iter()
+        .map(|message| message.seq.expect("seq"))
+        .collect();
     assert_eq!(older_seqs, vec![11, 12, 13, 14, 15], "游标续翻应取更早一页");
     assert!(
         newest_seqs.iter().all(|seq| !older_seqs.contains(seq)),
@@ -610,9 +702,13 @@ async fn e5_not_found_ttl_boundary() {
     )
     .await
     .expect("upsert nf-exact");
-    ProfileStore::upsert_users(&db, &[UserProfile::not_found("nf-fresh", nf_fresh)], nf_fresh)
-        .await
-        .expect("upsert nf-fresh");
+    ProfileStore::upsert_users(
+        &db,
+        &[UserProfile::not_found("nf-fresh", nf_fresh)],
+        nf_fresh,
+    )
+    .await
+    .expect("upsert nf-fresh");
     // 同龄正常行：10min 远小于 24h，不应缺失
     ProfileStore::upsert_users(&db, &[UserProfile::new("normal", nf_exact)], nf_exact)
         .await
@@ -624,7 +720,11 @@ async fn e5_not_found_ttl_boundary() {
     let missing = ProfileStore::users_missing(&db, &ids, USER_TTL_MS, NOW)
         .await
         .expect("missing");
-    assert_eq!(missing, vec!["nf-exact".to_string()], "只有恰好 10min 的占位应过期");
+    assert_eq!(
+        missing,
+        vec!["nf-exact".to_string()],
+        "只有恰好 10min 的占位应过期"
+    );
 }
 
 /// 可变时钟（协调器 TTL 推进用）。
@@ -723,7 +823,8 @@ fn decode_all_requests(broker: &MockBroker, topic: &str) -> Vec<PullUserRequest>
         .iter()
         .filter_map(|packet| match packet {
             Packet::Publish(publish) if publish.topic == topic => {
-                let plain = aes::decrypt(&publish.payload, BROKER_SECRET, aes::current_hour(), true)?;
+                let plain =
+                    aes::decrypt(&publish.payload, BROKER_SECRET, aes::current_hour(), true)?;
                 PullUserRequest::decode(&plain).ok()
             }
             _ => None,
@@ -761,7 +862,10 @@ async fn e5_not_found_no_refetch_until_expiry() {
     );
 
     // 首拉：NotFound 占位写库
-    let profiles = coordinator.request_users(&["u-miss".to_string()]).await.expect("first");
+    let profiles = coordinator
+        .request_users(&["u-miss".to_string()])
+        .await
+        .expect("first");
     assert_eq!(profiles.len(), 1);
     assert!(profiles[0].not_found);
     ProfileStore::upsert_users(&db, &profiles, clock.now_ms())
@@ -771,17 +875,34 @@ async fn e5_not_found_no_refetch_until_expiry() {
 
     // 5min 后：占位未过期，不发请求
     clock.set(NOW + 5 * 60_000);
-    let profiles = coordinator.request_users(&["u-miss".to_string()]).await.expect("second");
+    let profiles = coordinator
+        .request_users(&["u-miss".to_string()])
+        .await
+        .expect("second");
     assert!(profiles.is_empty(), "占位 10min 内不应重拉");
-    assert_eq!(publish_count(&broker, UPUI_TOPIC), 1, "占位期内不应有第二次 UPUI");
+    assert_eq!(
+        publish_count(&broker, UPUI_TOPIC),
+        1,
+        "占位期内不应有第二次 UPUI"
+    );
 
     // 超过 10min：重新 missing，再次请求
     clock.set(NOW + NOT_FOUND_TTL_MS + 1);
-    let profiles = coordinator.request_users(&["u-miss".to_string()]).await.expect("third");
+    let profiles = coordinator
+        .request_users(&["u-miss".to_string()])
+        .await
+        .expect("third");
     assert_eq!(profiles.len(), 1, "占位过期后应重新拉取");
-    assert_eq!(publish_count(&broker, UPUI_TOPIC), 2, "过期后应有第二次 UPUI");
+    assert_eq!(
+        publish_count(&broker, UPUI_TOPIC),
+        2,
+        "过期后应有第二次 UPUI"
+    );
 
-    let row = ProfileStore::get_user(&db, "u-miss").await.expect("get").expect("row");
+    let row = ProfileStore::get_user(&db, "u-miss")
+        .await
+        .expect("get")
+        .expect("row");
     assert!(row.not_found, "缓存中应保持 NotFound 占位标记");
 }
 
@@ -792,18 +913,25 @@ async fn e5_not_modified_touch_noop() {
     let mut profile = UserProfile::new("u1", 0);
     profile.name = "Alice".to_string();
     profile.display_name = "Ali".to_string();
-    ProfileStore::upsert_users(&db, &[profile], 1000).await.expect("upsert");
+    ProfileStore::upsert_users(&db, &[profile], 1000)
+        .await
+        .expect("upsert");
     ProfileStore::upsert_users(&db, &[UserProfile::not_modified("u1")], 2000)
         .await
         .expect("not_modified upsert");
-    let row = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    let row = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.name, "Alice", "NotModified 不应改 name");
     assert_eq!(row.display_name, "Ali", "NotModified 不应改 display_name");
     assert_eq!(row.fetched_at, 2000, "NotModified 只应刷 fetched_at");
     assert!(!row.not_found);
 
     let before = ProfileStore::count_users(&db).await.expect("count");
-    ProfileStore::touch_user(&db, "ghost", 3000).await.expect("touch ghost 应 Ok");
+    ProfileStore::touch_user(&db, "ghost", 3000)
+        .await
+        .expect("touch ghost 应 Ok");
     assert_eq!(
         ProfileStore::count_users(&db).await.expect("count"),
         before,
@@ -822,10 +950,16 @@ async fn e5_missing_dedup_order_mixed() {
     let missing = ProfileStore::users_missing(&db, &ids, USER_TTL_MS, NOW)
         .await
         .expect("missing");
-    assert_eq!(missing, vec!["x".to_string(), "y".to_string(), "z".to_string()], "去重保序");
+    assert_eq!(
+        missing,
+        vec!["x".to_string(), "y".to_string(), "z".to_string()],
+        "去重保序"
+    );
 
     // y 已缓存且新鲜 → 只剩 x/z
-    ProfileStore::upsert_users(&db, &[UserProfile::new("y", NOW)], NOW).await.expect("upsert y");
+    ProfileStore::upsert_users(&db, &[UserProfile::new("y", NOW)], NOW)
+        .await
+        .expect("upsert y");
     let missing = ProfileStore::users_missing(&db, &ids, USER_TTL_MS, NOW)
         .await
         .expect("missing");
@@ -836,7 +970,9 @@ async fn e5_missing_dedup_order_mixed() {
 #[tokio::test]
 async fn e5_pull_users_101_chunks() {
     let ids: Vec<String> = (0..101).map(|index| format!("u{index}")).collect();
-    let first: Vec<UserResult> = (0..100).map(|index| success_user(&format!("u{index}"))).collect();
+    let first: Vec<UserResult> = (0..100)
+        .map(|index| success_user(&format!("u{index}")))
+        .collect();
     let second: Vec<UserResult> = vec![success_user("u100")];
     let broker = MockBroker::start(BrokerConfig {
         puback_queue_by_topic: [(
@@ -899,7 +1035,11 @@ async fn e5_pull_groups_101_placeholder_and_empty_resp() {
     let profiles = wf_tauri_chat_lib::im::profile::pull_groups(&session, &ids)
         .await
         .expect("pull_groups");
-    assert_eq!(profiles.len(), 101, "resp=None 分片也应落 NotFound 占位（E-DEF-2）");
+    assert_eq!(
+        profiles.len(),
+        101,
+        "resp=None 分片也应落 NotFound 占位（E-DEF-2）"
+    );
     assert_eq!(publish_count(&broker, GPGI_TOPIC), 2);
     let g100 = profiles
         .iter()
@@ -940,17 +1080,29 @@ fn e_def1_empty_payload_aes_accepted() {
 #[test]
 fn e6_golden_user_request() {
     assert_eq!(
-        UserRequest { uid: "a".into(), update_dt: 0 }.encode(),
+        UserRequest {
+            uid: "a".into(),
+            update_dt: 0
+        }
+        .encode(),
         vec![0x0a, 0x01, 0x61],
         "field1(tag 0x0a) len1 'a'；update_dt=0 不上线"
     );
     assert_eq!(
-        UserRequest { uid: "ab".into(), update_dt: 5 }.encode(),
+        UserRequest {
+            uid: "ab".into(),
+            update_dt: 5
+        }
+        .encode(),
         vec![0x0a, 0x02, 0x61, 0x62, 0x10, 0x05],
         "field2(tag 0x10) varint 5"
     );
     assert_eq!(
-        UserRequest { uid: "a".into(), update_dt: 300 }.encode(),
+        UserRequest {
+            uid: "a".into(),
+            update_dt: 300
+        }
+        .encode(),
         vec![0x0a, 0x01, 0x61, 0x10, 0xac, 0x02],
         "300 = 0xac 0x02 变长"
     );
@@ -989,7 +1141,11 @@ fn e6_golden_user_info() {
     );
     // 空字段不上线（uid required 除外）
     assert_eq!(
-        UserInfo { uid: "u".into(), ..UserInfo::default() }.encode(),
+        UserInfo {
+            uid: "u".into(),
+            ..UserInfo::default()
+        }
+        .encode(),
         vec![0x0a, 0x01, 0x75]
     );
 }
@@ -1059,12 +1215,20 @@ fn e6_golden_pull_messages() {
     assert_eq!(
         PullUserRequest {
             requests: vec![
-                UserRequest { uid: "a".into(), update_dt: 0 },
-                UserRequest { uid: "b".into(), update_dt: 1 },
+                UserRequest {
+                    uid: "a".into(),
+                    update_dt: 0
+                },
+                UserRequest {
+                    uid: "b".into(),
+                    update_dt: 1
+                },
             ],
         }
         .encode(),
-        vec![0x0a, 0x03, 0x0a, 0x01, 0x61, 0x0a, 0x05, 0x0a, 0x01, 0x62, 0x10, 0x01],
+        vec![
+            0x0a, 0x03, 0x0a, 0x01, 0x61, 0x0a, 0x05, 0x0a, 0x01, 0x62, 0x10, 0x01
+        ],
         "repeated request=1 逐条 length-delimited"
     );
     assert_eq!(
@@ -1080,8 +1244,18 @@ fn e6_golden_pull_messages() {
         "repeated info=1"
     );
     // 空报文解码为空列表
-    assert!(PullUserRequest::decode(&[]).expect("empty").requests.is_empty());
-    assert!(PullGroupInfoResult::decode(&[]).expect("empty").infos.is_empty());
+    assert!(
+        PullUserRequest::decode(&[])
+            .expect("empty")
+            .requests
+            .is_empty()
+    );
+    assert!(
+        PullGroupInfoResult::decode(&[])
+            .expect("empty")
+            .infos
+            .is_empty()
+    );
 }
 
 /// 未知字段（varint/fixed32/bytes）忽略不 panic，已知字段照常解析。
@@ -1174,9 +1348,16 @@ async fn e7_concurrent_apply_single_row() {
     for row in rows {
         row.expect("task join");
     }
-    assert_eq!(ConversationStore::count(&db).await.expect("count"), 1, "会话行应恰 1 行");
+    assert_eq!(
+        ConversationStore::count(&db).await.expect("count"),
+        1,
+        "会话行应恰 1 行"
+    );
     let key = ConvKey::new(0, "hot", 0);
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.unread, 8, "8 条他人消息未读应为 8");
     assert_eq!(row.last_ts, 800, "摘要应收敛到最大 ts");
     assert_eq!(row.last_message_id, 107);
@@ -1238,8 +1419,15 @@ async fn e7_concurrent_mark_read_apply_invariants() {
         handle.expect("task join").expect("op ok");
     }
 
-    assert_eq!(ConversationStore::count(&db).await.expect("count"), 1, "会话行应恰 1 行");
-    let row = ConversationStore::get(&db, key.clone()).await.expect("get").expect("row");
+    assert_eq!(
+        ConversationStore::count(&db).await.expect("count"),
+        1,
+        "会话行应恰 1 行"
+    );
+    let row = ConversationStore::get(&db, key.clone())
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 9, "read_seq 应只前进到最大 mark_read 值");
     assert!(row.unread <= 4, "交错下未读应有界（≤4 条未清零消息）");
     let rows = ConversationStore::list(&db, 10, 0).await.expect("list");
@@ -1250,7 +1438,9 @@ async fn e7_concurrent_mark_read_apply_invariants() {
     );
 
     // 收尾：关闭 active 后新消息未读恰 +1
-    ConversationStore::set_active(&db, None).await.expect("close active");
+    ConversationStore::set_active(&db, None)
+        .await
+        .expect("close active");
     let before = row.unread;
     let row = ConversationStore::apply_message(&db, &messages[2], SELF, 1000)
         .await
@@ -1270,7 +1460,10 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
     // 建 v3 库并写入业务数据
     let db = Db::open(&path).await.expect("open v3");
     let message = stored(1, "echo_bot", "other", "keep-me", 0, 3, 1000);
-    let seq = MessageStore::insert(&db, &message).await.expect("insert").expect("seq");
+    let seq = MessageStore::insert(&db, &message)
+        .await
+        .expect("insert")
+        .expect("seq");
     let mut message = message;
     message.seq = Some(seq);
     let original = ConversationStore::apply_message(&db, &message, SELF, 1000)
@@ -1281,7 +1474,10 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
     // 降级为等价 v2：摘除 0003 产物 + 删除 v3 迁移记录 + user_version=2
     for table in ["users", "groups", "outbox"] {
         let sql = sqlx::AssertSqlSafe(format!("DROP TABLE IF EXISTS \"{table}\""));
-        sqlx::raw_sql(sql).execute(db.pool()).await.expect("drop table");
+        sqlx::raw_sql(sql)
+            .execute(db.pool())
+            .await
+            .expect("drop table");
     }
     sqlx::query("DELETE FROM _wf_migrations WHERE version IN (3, 4)")
         .execute(db.pool())
@@ -1324,11 +1520,17 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
 
     // 旧数据保留
     let key = ConvKey::new(0, "echo_bot", 0);
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row, original, "升级后会话行应原样保留");
     assert_eq!(MessageStore::count(&db).await.expect("count"), 1);
     assert_eq!(
-        db.meta_get(META_SELF_USER_ID).await.expect("meta").as_deref(),
+        db.meta_get(META_SELF_USER_ID)
+            .await
+            .expect("meta")
+            .as_deref(),
         Some(SELF),
         "meta 应保留"
     );
@@ -1338,8 +1540,13 @@ async fn e8_v2_to_v3_data_preserved_profile_usable() {
     assert_eq!(ProfileStore::count_groups(&db).await.expect("count"), 0);
     let mut profile = UserProfile::new("u1", 100);
     profile.name = "post-upgrade".to_string();
-    ProfileStore::upsert_users(&db, &[profile], 100).await.expect("upsert after upgrade");
-    let row = ProfileStore::get_user(&db, "u1").await.expect("get").expect("row");
+    ProfileStore::upsert_users(&db, &[profile], 100)
+        .await
+        .expect("upsert after upgrade");
+    let row = ProfileStore::get_user(&db, "u1")
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.name, "post-upgrade", "升级后资料表应可写可读");
 }
 
@@ -1350,7 +1557,10 @@ async fn e8_reopen_idempotent_no_extra_backup() {
     let path = dir.path().join(DB_FILE_NAME);
     let db = Db::open(&path).await.expect("open");
     let message = stored(1, "echo_bot", "other", "m", 0, 3, 1000);
-    let seq = MessageStore::insert(&db, &message).await.expect("insert").expect("seq");
+    let seq = MessageStore::insert(&db, &message)
+        .await
+        .expect("insert")
+        .expect("seq");
     let mut message = message;
     message.seq = Some(seq);
     ConversationStore::apply_message(&db, &message, SELF, 1000)
@@ -1360,11 +1570,16 @@ async fn e8_reopen_idempotent_no_extra_backup() {
 
     for round in 1..=2 {
         let db = Db::open(&path).await.expect("reopen");
-        assert_eq!(db.schema_version().await.expect("version"), 4, "第 {round} 次重开版本不变");
-        let records: Vec<i64> = sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
-            .fetch_all(db.pool())
-            .await
-            .expect("migrations");
+        assert_eq!(
+            db.schema_version().await.expect("version"),
+            4,
+            "第 {round} 次重开版本不变"
+        );
+        let records: Vec<i64> =
+            sqlx::query_scalar("SELECT version FROM _wf_migrations ORDER BY version")
+                .fetch_all(db.pool())
+                .await
+                .expect("migrations");
         assert_eq!(records, vec![1, 2, 3, 4], "迁移记录应恰 4 条且不重复执行");
         assert_eq!(
             MessageStore::count(&db).await.expect("count"),
@@ -1436,7 +1651,9 @@ async fn e9_from_sqlx_error_mapping() {
         .await
     }
     raw_insert(&db).await.expect("first insert");
-    let err = raw_insert(&db).await.expect_err("second insert 应 UNIQUE 冲突");
+    let err = raw_insert(&db)
+        .await
+        .expect_err("second insert 应 UNIQUE 冲突");
     assert_eq!(
         StoreError::from(err),
         StoreError::Sql(StoreErrorKind::Unique),

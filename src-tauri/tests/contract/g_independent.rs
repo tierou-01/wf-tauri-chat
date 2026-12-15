@@ -28,7 +28,7 @@ use wf_tauri_chat_lib::pb::msgs::{
 use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore};
 use wf_tauri_chat_lib::store::db::{Db, META_SELF_USER_ID};
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
-use wf_tauri_chat_lib::store::normalize::{run_once, META_CONV_TARGET_NORMALIZED};
+use wf_tauri_chat_lib::store::normalize::{META_CONV_TARGET_NORMALIZED, run_once};
 
 const SELF: &str = "self-user";
 
@@ -201,7 +201,11 @@ fn g_ck_borrow_source_contract() {
     let from = "peer-a".to_string();
     let self_user = SELF.to_string();
     let normalized = person_peer(0, &target, &from, &self_user);
-    assert_eq!(normalized.as_ptr(), from.as_ptr(), "归一结果应借用 from_user");
+    assert_eq!(
+        normalized.as_ptr(),
+        from.as_ptr(),
+        "归一结果应借用 from_user"
+    );
     let passthrough = person_peer(0, &from, &self_user, &self_user);
     assert_eq!(passthrough.as_ptr(), from.as_ptr(), "透传结果应借用 target");
 }
@@ -229,11 +233,19 @@ fn g_ck_string_to_u64_injection_matrix() {
     assert_eq!(string_to_u64("0"), Some(0));
     assert_eq!(string_to_u64("-1"), None, "负数必须拒绝");
     assert_eq!(string_to_u64("1.5"), None, "浮点必须拒绝");
-    assert_eq!(string_to_u64("18446744073709551616"), None, "u64 溢出必须拒绝");
+    assert_eq!(
+        string_to_u64("18446744073709551616"),
+        None,
+        "u64 溢出必须拒绝"
+    );
     assert_eq!(string_to_u64(""), None);
     assert_eq!(string_to_u64("abc"), None);
     assert_eq!(string_to_u64(" 1"), None, "空白前缀必须拒绝");
-    assert_eq!(string_to_u64("+1"), Some(1), "固化现状：Rust parse 接受前导 +");
+    assert_eq!(
+        string_to_u64("+1"),
+        Some(1),
+        "固化现状：Rust parse 接受前导 +"
+    );
 }
 
 // =====================================================================
@@ -272,7 +284,9 @@ async fn g_nm_rollback_on_mid_transaction_failure_then_retry() {
     assert_eq!(collapsed.unread, 1);
     // 回滚断言：幂等位未置位（可重跑）
     assert_eq!(
-        db.meta_get(META_CONV_TARGET_NORMALIZED).await.expect("meta"),
+        db.meta_get(META_CONV_TARGET_NORMALIZED)
+            .await
+            .expect("meta"),
         None,
         "失败后不得置位幂等标记"
     );
@@ -317,7 +331,9 @@ async fn g_nm_rollback_on_backup_failure_then_retry() {
         .expect("page");
     assert_eq!(page[0].target, SELF, "备份失败不得改写消息");
     assert_eq!(
-        db.meta_get(META_CONV_TARGET_NORMALIZED).await.expect("meta"),
+        db.meta_get(META_CONV_TARGET_NORMALIZED)
+            .await
+            .expect("meta"),
         None,
         "备份失败不得置位幂等标记"
     );
@@ -343,22 +359,23 @@ async fn g_nm_concurrent_run_once_no_deadlock() {
     let (first, second) = tokio::join!(run_once(&db), async move { run_once(&db2).await });
     let first = first.expect("first ok");
     let second = second.expect("second ok（并发不得死锁/损坏）");
-    assert!(
-        !(first.skipped && second.skipped),
-        "至少一个执行了归一"
-    );
+    assert!(!(first.skipped && second.skipped), "至少一个执行了归一");
 
     // 终态正确（无论交错顺序）
     let rows = ConversationStore::list(&db, 10, 0).await.expect("list");
     let mut targets: Vec<&str> = rows.iter().map(|row| row.target.as_str()).collect();
     targets.sort();
     assert_eq!(targets, vec!["peer-a", "peer-b"]);
-    assert!(ConversationStore::get(&db, ConvKey::new(0, SELF, 0))
-        .await
-        .expect("get")
-        .is_none());
+    assert!(
+        ConversationStore::get(&db, ConvKey::new(0, SELF, 0))
+            .await
+            .expect("get")
+            .is_none()
+    );
     assert_eq!(
-        db.meta_get(META_CONV_TARGET_NORMALIZED).await.expect("meta"),
+        db.meta_get(META_CONV_TARGET_NORMALIZED)
+            .await
+            .expect("meta"),
         Some("1".to_string())
     );
     assert_eq!(
@@ -435,7 +452,9 @@ async fn g_nm_large_collapsed_conversation_500_messages() {
     ConversationStore::set_flags(&db, key.clone(), Some(true), Some(true))
         .await
         .expect("flags");
-    ConversationStore::mark_read(&db, key.clone(), 400).await.expect("mark_read");
+    ConversationStore::mark_read(&db, key.clone(), 400)
+        .await
+        .expect("mark_read");
 
     let report = run_once(&db).await.expect("normalize");
     assert_eq!(report.messages_updated, incoming as u64);
@@ -528,7 +547,10 @@ async fn g_nm_active_self_chat_line0_cleared() {
         .expect("active");
     run_once(&db).await.expect("normalize");
     assert!(
-        ConversationStore::active(&db).await.expect("active").is_none(),
+        ConversationStore::active(&db)
+            .await
+            .expect("active")
+            .is_none(),
         "(0,self,line=0) 塌会话 active 应清空"
     );
 }
@@ -645,7 +667,13 @@ async fn g_eg_ingest_after_normalize_keeps_peer_keys() {
             .is_none(),
         "归一后 ingest 不得回退出 (0,self) 会话"
     );
-    assert_eq!(ConversationStore::list(&db, 10, 0).await.expect("list").len(), 3);
+    assert_eq!(
+        ConversationStore::list(&db, 10, 0)
+            .await
+            .expect("list")
+            .len(),
+        3
+    );
 
     // 消息行 target 断言
     let page = MessageStore::page(&db, ConvKey::new(0, "peer-a", 0), None, 10)
@@ -756,7 +784,10 @@ async fn g_eg_ingest_pulled_advances_read_head_after_normalize() {
     let db = normalized_db().await;
     let broker_session = session();
     // WF-CUSTOM: attach_store 接线 read_head 持久化（生产由 connect 路径完成） [2026-12]
-    broker_session.attach_store(db.clone()).await.expect("attach_store");
+    broker_session
+        .attach_store(db.clone())
+        .await
+        .expect("attach_store");
     let engine = ImEngine::new(
         broker_session,
         db.clone(),
@@ -771,7 +802,11 @@ async fn g_eg_ingest_pulled_advances_read_head_after_normalize() {
         .await
         .expect("ingest_pulled");
     assert_eq!(stored, 1);
-    assert_eq!(db.read_head().await.expect("read_head"), 7777, "入库成功才推进游标");
+    assert_eq!(
+        db.read_head().await.expect("read_head"),
+        7777,
+        "入库成功才推进游标"
+    );
     let page = MessageStore::page(&db, ConvKey::new(0, "peer-a", 0), None, 10)
         .await
         .expect("page");
@@ -847,9 +882,16 @@ async fn g_ipc_mark_read_without_active_conv_side_effect() {
     let db = open_db().await;
     ingest(&db, stored(1, 0, "peer-a", "peer-a", "a", 3, 100)).await;
     ingest(&db, stored(2, 0, "peer-a", "peer-a", "b", 3, 200)).await;
-    assert!(ConversationStore::active(&db).await.expect("active").is_none());
+    assert!(
+        ConversationStore::active(&db)
+            .await
+            .expect("active")
+            .is_none()
+    );
 
-    commands::mark_read(&db, 0, "peer-a", 0, "2".into()).await.expect("mark_read");
+    commands::mark_read(&db, 0, "peer-a", 0, "2".into())
+        .await
+        .expect("mark_read");
     let row = ConversationStore::get(&db, ConvKey::new(0, "peer-a", 0))
         .await
         .expect("get")
@@ -895,9 +937,16 @@ async fn g_ipc_read_seq_forward_only() {
     ingest(&db, stored(1, 0, "peer-a", "peer-a", "a", 3, 100)).await;
     ingest(&db, stored(2, 0, "peer-a", "peer-a", "b", 3, 200)).await;
     let key = ConvKey::new(0, "peer-a", 0);
-    commands::mark_read(&db, 0, "peer-a", 0, "2".into()).await.expect("mark 2");
-    commands::mark_read(&db, 0, "peer-a", 0, "1".into()).await.expect("mark 1（回退尝试）");
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    commands::mark_read(&db, 0, "peer-a", 0, "2".into())
+        .await
+        .expect("mark 2");
+    commands::mark_read(&db, 0, "peer-a", 0, "1".into())
+        .await
+        .expect("mark 1（回退尝试）");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 2, "read_seq 只前进");
     assert_eq!(row.unread, 0);
 }
@@ -907,10 +956,22 @@ async fn g_ipc_read_seq_forward_only() {
 async fn g_ipc_set_active_roundtrip() {
     let db = open_db().await;
     let key = ConvKey::new(1, "group-1", 2);
-    ConversationStore::set_active(&db, Some(&key)).await.expect("set");
-    assert_eq!(ConversationStore::active(&db).await.expect("active"), Some(key));
-    ConversationStore::set_active(&db, None).await.expect("clear");
-    assert!(ConversationStore::active(&db).await.expect("active").is_none());
+    ConversationStore::set_active(&db, Some(&key))
+        .await
+        .expect("set");
+    assert_eq!(
+        ConversationStore::active(&db).await.expect("active"),
+        Some(key)
+    );
+    ConversationStore::set_active(&db, None)
+        .await
+        .expect("clear");
+    assert!(
+        ConversationStore::active(&db)
+            .await
+            .expect("active")
+            .is_none()
+    );
 }
 
 // =====================================================================
@@ -1031,8 +1092,14 @@ fn g_ipc_event_payload_snapshots_no_credentials() {
     assert_no_credential_keys(&serde_json::to_value(&page).expect("serde"), "history");
     let unread = UnreadDto { total: 3 };
     assert_no_credential_keys(&serde_json::to_value(&unread).expect("serde"), "unread");
-    let counts = ProfileCountDto { users: 1, groups: 2 };
-    assert_no_credential_keys(&serde_json::to_value(&counts).expect("serde"), "profile_counts");
+    let counts = ProfileCountDto {
+        users: 1,
+        groups: 2,
+    };
+    assert_no_credential_keys(
+        &serde_json::to_value(&counts).expect("serde"),
+        "profile_counts",
+    );
 }
 
 /// G-IPC-08 日志路径文案快照：ImError 全变体 Display 不含凭据值（token/secret 字面量）。
@@ -1040,7 +1107,10 @@ fn g_ipc_event_payload_snapshots_no_credentials() {
 fn g_ipc_im_error_display_sanitized() {
     let secret = "SYNTH-secret-value";
     let cases = vec![
-        (ImError::Auth(AuthError::TokenExpired), "鉴权失败: token 过期"),
+        (
+            ImError::Auth(AuthError::TokenExpired),
+            "鉴权失败: token 过期",
+        ),
         (ImError::Auth(AuthError::BadSecret), "鉴权失败: 密钥不匹配"),
         (ImError::Auth(AuthError::Kicked), "鉴权失败: 被踢下线"),
         (ImError::Server(245), "服务端错误 245: 用户被封(blocked)"),
@@ -1102,7 +1172,11 @@ mod gui_gate {
             "refresh_profile",
             "export_diagnostics",
         ];
-        assert_eq!(COMMANDS.len(), 15, "命令数固化（DP3：14 行清单，15 个命令名）");
+        assert_eq!(
+            COMMANDS.len(),
+            15,
+            "命令数固化（DP3：14 行清单，15 个命令名）"
+        );
         assert_eq!(COMMANDS, expected, "命令清单顺序/内容固化供评审对照 DP3");
         assert!(COMMANDS.contains(&"refresh_profile"));
     }
@@ -1343,4 +1417,3 @@ mod gui_gate {
         assert_eq!(missing_group.kind, "group");
     }
 }
-

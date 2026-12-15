@@ -2,7 +2,7 @@
 // 断言：导出包无 token/password/secret/credential 字样；uid 类 meta 只记存在性；
 // 版本/conn/store/meta 字段齐备；落盘内容可回读为合法 JSON。
 use wf_tauri_chat_lib::ipc::diagnostics::{
-    build_diagnostics, sanitize_text, write_diagnostics, DiagnosticsInput, StoreStats, REDACTED,
+    DiagnosticsInput, REDACTED, StoreStats, build_diagnostics, sanitize_text, write_diagnostics,
 };
 use wf_tauri_chat_lib::ipc::dto::ConnStateDto;
 
@@ -60,10 +60,7 @@ fn diagnostics_payload_is_desensitized() {
     assert_eq!(payload["meta"]["self_user_id"], REDACTED);
     assert_eq!(payload["meta"]["active_conv_target"], REDACTED);
     assert_eq!(payload["meta"]["read_head"], "10");
-    assert_eq!(
-        payload["recent_errors"].as_array().expect("array").len(),
-        3
-    );
+    assert_eq!(payload["recent_errors"].as_array().expect("array").len(), 3);
     assert!(text.contains(REDACTED), "应出现脱敏占位符");
 }
 

@@ -3,10 +3,11 @@
 //   - 缓冲区只保留未成帧的字节，push 返回本次已解出的全部结果；
 //   - 剩余长度最多 4 字节，第 5 个续行字节即判 Err 并丢弃该帧头（可继续解析后续字节）；
 //   - 帧体解析失败时丢弃整帧并继续，保证「逐字节喂入」与「一次性喂入」结果序列一致。
-use crate::mqtt::packet::{
-    ConnAck, Connect, Packet, PubAck, PubRel, Publish, SubAck, Subscribe, UnsubAck, Unsubscribe, Will,
-};
 use crate::mqtt::MqttError;
+use crate::mqtt::packet::{
+    ConnAck, Connect, Packet, PubAck, PubRel, Publish, SubAck, Subscribe, UnsubAck, Unsubscribe,
+    Will,
+};
 
 /// 流式解码器：push 任意切片，返回已完成的帧
 #[derive(Debug, Default)]

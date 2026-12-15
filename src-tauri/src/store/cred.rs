@@ -11,7 +11,11 @@ pub struct Cred {
 }
 
 impl Cred {
-    pub fn new(mobile: impl Into<String>, password: impl Into<String>, client_id: impl Into<String>) -> Self {
+    pub fn new(
+        mobile: impl Into<String>,
+        password: impl Into<String>,
+        client_id: impl Into<String>,
+    ) -> Self {
         Self {
             mobile: mobile.into(),
             password: password.into(),

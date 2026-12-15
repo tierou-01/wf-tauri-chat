@@ -12,7 +12,7 @@ use tokio::sync::{broadcast, mpsc};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::mqtt::client::ConnectOpts;
 use wf_tauri_chat_lib::mqtt::codec::Decoder;
-use wf_tauri_chat_lib::mqtt::packet::{encode, ConnAck, Packet, PubAck, Publish};
+use wf_tauri_chat_lib::mqtt::packet::{ConnAck, Packet, PubAck, Publish, encode};
 
 /// mock broker 的可编程行为
 #[derive(Clone)]
@@ -82,7 +82,9 @@ pub struct MockBroker {
 
 impl MockBroker {
     pub async fn start(config: BrokerConfig) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("mock broker bind");
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("mock broker bind");
         let addr = listener.local_addr().expect("mock broker addr");
         let received = Arc::new(Mutex::new(Vec::new()));
         let connect_count = Arc::new(Mutex::new(0usize));
@@ -323,8 +325,8 @@ fn puback_extra_for(
 
 /// 合成 IM token（base64(AES(默认 key, "strToken|secret|dbSecret"))），仅测试用。
 pub fn synthetic_token(str_token: &str, secret: &str, db_secret: &str) -> String {
-    use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     let plain = format!("{str_token}|{secret}|{db_secret}");
     let cipher = aes::encrypt(plain.as_bytes(), "", aes::current_hour());
     STANDARD.encode(cipher)

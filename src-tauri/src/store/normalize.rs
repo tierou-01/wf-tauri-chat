@@ -8,7 +8,7 @@ use sqlx::Row;
 
 use crate::store::conversation::{ConvKey, NON_TEXT_SUMMARY, PERSIST_FLAG_PERSISTENT};
 use crate::store::db::{
-    Db, DB_FILE_NAME, META_ACTIVE_CONV_LINE, META_ACTIVE_CONV_TARGET, META_ACTIVE_CONV_TYPE,
+    DB_FILE_NAME, Db, META_ACTIVE_CONV_LINE, META_ACTIVE_CONV_TARGET, META_ACTIVE_CONV_TYPE,
     META_SELF_USER_ID,
 };
 use crate::store::error::StoreError;

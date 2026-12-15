@@ -1,18 +1,22 @@
 // WF-CUSTOM: M2-T15 资料报文（UPUI/GPGI 7 类，required 强制；写域限 im/**，故不落 pb/msgs.rs） [M2-T15]
 // 字段号以 WFCMessage.java 为唯一权威；UPUI/GPGI 共用 PullUserRequest（E10）。
-use crate::pb::wire::{read_fields, Field, Writer, WIRE_BYTES, WIRE_VARINT};
 use crate::pb::PbError;
+use crate::pb::wire::{Field, WIRE_BYTES, WIRE_VARINT, Writer, read_fields};
 
-fn first<'a>(fields: &'a [Field], no: u32, wire: u8) -> Option<&'a Field> {
+fn first(fields: &[Field], no: u32, wire: u8) -> Option<&Field> {
     fields.iter().find(|f| f.no == no && f.wire == wire)
 }
 
 fn varint_of(fields: &[Field], no: u32) -> u64 {
-    first(fields, no, WIRE_VARINT).and_then(|f| f.as_varint()).unwrap_or(0)
+    first(fields, no, WIRE_VARINT)
+        .and_then(|f| f.as_varint())
+        .unwrap_or(0)
 }
 
 fn str_of(fields: &[Field], no: u32) -> String {
-    first(fields, no, WIRE_BYTES).and_then(|f| f.as_str()).unwrap_or_default()
+    first(fields, no, WIRE_BYTES)
+        .and_then(|f| f.as_str())
+        .unwrap_or_default()
 }
 
 fn subs(fields: &[Field], no: u32) -> Vec<Vec<u8>> {

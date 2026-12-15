@@ -10,12 +10,12 @@ use std::sync::Mutex;
 
 use proptest::prelude::*;
 use wf_tauri_chat_lib::crypto::aes;
-use wf_tauri_chat_lib::mqtt::codec::Decoder;
-use wf_tauri_chat_lib::mqtt::packet::{encode, Packet, Publish};
 use wf_tauri_chat_lib::mqtt::MqttError;
+use wf_tauri_chat_lib::mqtt::codec::Decoder;
+use wf_tauri_chat_lib::mqtt::packet::{Packet, Publish, encode};
 use wf_tauri_chat_lib::pb::msgs::{Conversation, Message, MessageContent};
 use wf_tauri_chat_lib::pb::wire::{
-    read_fields, FieldValue, Writer, WIRE_BYTES, WIRE_FIXED32, WIRE_FIXED64, WIRE_VARINT,
+    FieldValue, WIRE_BYTES, WIRE_FIXED32, WIRE_FIXED64, WIRE_VARINT, Writer, read_fields,
 };
 
 /// aes::set_key_len 是进程级全局状态，本文件内用例串行执行避免互相污染
@@ -112,7 +112,15 @@ fn decoder_mixed_fragment_sticky_and_error_recovery() {
     // 4 字节剩余长度仍续行 -> RemainingLengthTooLong（置于流尾，原因见缺陷清单 DEF-1）
     let e3_overlong: [u8; 5] = [0x30, 0x81, 0x81, 0x81, 0x81];
 
-    let stream = concat_parts(&[&p1, &e1_short_connack, &e2_bad_utf8, &k1, &k2, &p2, &e3_overlong]);
+    let stream = concat_parts(&[
+        &p1,
+        &e1_short_connack,
+        &e2_bad_utf8,
+        &k1,
+        &k2,
+        &p2,
+        &e3_overlong,
+    ]);
 
     let expected = vec![
         Ok(Packet::Publish(publish1)),
@@ -205,7 +213,11 @@ fn pb_unknown_fields_skipped_reencode_field_set_stable() {
     // 3) wire 层视角：前缀字段与原始完全一致，尾部恰为 5 个未知字段且 wire type 正确
     let base_fields = read_fields(&base).expect("原始编码可解");
     let aug_fields = read_fields(&aug).expect("追加未知字段后仍可解");
-    assert_eq!(aug_fields.len(), base_fields.len() + 5, "尾部应恰有 5 个未知字段");
+    assert_eq!(
+        aug_fields.len(),
+        base_fields.len() + 5,
+        "尾部应恰有 5 个未知字段"
+    );
     assert_eq!(
         &aug_fields[..base_fields.len()],
         base_fields.as_slice(),
@@ -226,7 +238,8 @@ fn pb_unknown_fields_skipped_reencode_field_set_stable() {
     assert_eq!(tail[3].value, FieldValue::Fixed64(0x0807_0605_0403_0201));
     assert_eq!(tail[4].no, 104);
     assert_eq!(tail[4].wire, WIRE_BYTES);
-    let nested_fields = read_fields(tail[4].as_bytes().expect("嵌套 message 字节")).expect("嵌套可解");
+    let nested_fields =
+        read_fields(tail[4].as_bytes().expect("嵌套 message 字节")).expect("嵌套可解");
     assert_eq!(nested_fields.len(), 1);
     assert_eq!(nested_fields[0].value, FieldValue::Varint(9));
 
@@ -245,7 +258,11 @@ fn pb_unknown_fields_skipped_reencode_field_set_stable() {
     assert_eq!(mc.data, None, "未知字段不得误入 data");
     assert_eq!(mc.push_data, None, "未知字段不得误入 push_data");
     assert_eq!(mc, content);
-    assert_eq!(mc.encode(), mc_base, "MessageContent re-encode 应逐字节一致");
+    assert_eq!(
+        mc.encode(),
+        mc_base,
+        "MessageContent re-encode 应逐字节一致"
+    );
 
     // 5) Conversation：bytes 型未知字段跳过（既有用例只测了 varint 型）
     let conv = Conversation {
@@ -260,5 +277,9 @@ fn pb_unknown_fields_skipped_reencode_field_set_stable() {
     conv_aug.extend_from_slice(&w4.finish());
     let conv_decoded = Conversation::decode(&conv_aug).expect("含 bytes 型未知字段应可解");
     assert_eq!(conv_decoded, conv);
-    assert_eq!(conv_decoded.encode(), conv_base, "Conversation re-encode 应逐字节一致");
+    assert_eq!(
+        conv_decoded.encode(),
+        conv_base,
+        "Conversation re-encode 应逐字节一致"
+    );
 }

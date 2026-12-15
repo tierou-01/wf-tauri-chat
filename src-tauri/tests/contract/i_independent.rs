@@ -19,11 +19,11 @@ use tempfile::tempdir;
 use tokio::process::Command as TokCommand;
 use tokio::time::timeout;
 
-use common::{test_connect_opts, BrokerConfig, MockBroker};
-use wf_tauri_chat_lib::config::{Config, ConfigError, AES_KEY_LEN_128, AES_KEY_LEN_256};
-use wf_tauri_chat_lib::crypto::{aes, CryptoError};
+use common::{BrokerConfig, MockBroker, test_connect_opts};
+use wf_tauri_chat_lib::config::{AES_KEY_LEN_128, AES_KEY_LEN_256, Config, ConfigError};
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{build_connect_password_at, LoginResult};
+use wf_tauri_chat_lib::crypto::{CryptoError, aes};
+use wf_tauri_chat_lib::im::auth::{LoginResult, build_connect_password_at};
 use wf_tauri_chat_lib::im::push::{PushDispatcher, PushEvent};
 use wf_tauri_chat_lib::im::session::ImSession;
 use wf_tauri_chat_lib::im::state::ConnState;
@@ -96,7 +96,12 @@ fn i1_env_key_len_matrix() {
         let err = Config::load_from(None, &envmap(&[("WF_AES_KEY_LEN", bad)]))
             .expect_err(&format!("WF_AES_KEY_LEN={bad} 应被拒绝"));
         assert!(
-            matches!(err, ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" }),
+            matches!(
+                err,
+                ConfigError::InvalidEnvNumber {
+                    key: "WF_AES_KEY_LEN"
+                }
+            ),
             "{bad} 应走 InvalidEnvNumber(WF_AES_KEY_LEN)，实际 {err:?}"
         );
     }
@@ -148,10 +153,12 @@ fn i1_file_key_equivalence_and_invalid() {
 
     // 优先级双向：env 覆盖文件
     let p32 = write_config(dir.path(), r#"{"aesKeyLen":32}"#);
-    let cfg = Config::load_from(Some(&p32), &envmap(&[("WF_AES_KEY_LEN", "16")])).expect("env 覆盖");
+    let cfg =
+        Config::load_from(Some(&p32), &envmap(&[("WF_AES_KEY_LEN", "16")])).expect("env 覆盖");
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_128);
     let p16 = write_config(dir.path(), r#"{"aesKeyLen":16}"#);
-    let cfg = Config::load_from(Some(&p16), &envmap(&[("WF_AES_KEY_LEN", "32")])).expect("env 覆盖");
+    let cfg =
+        Config::load_from(Some(&p16), &envmap(&[("WF_AES_KEY_LEN", "32")])).expect("env 覆盖");
     assert_eq!(cfg.aes_key_len, AES_KEY_LEN_256);
 }
 
@@ -246,7 +253,9 @@ async fn i1_headless_valid_32_passes_config_gate() {
 /// fail-fast——两入口不对称是设计选择，此处固化 set_key_len 本身的可观测行为。
 #[test]
 fn i1_app_state_wiring_contract() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for len in [AES_KEY_LEN_128, AES_KEY_LEN_256] {
         aes::set_key_len(len).unwrap_or_else(|e| panic!("set_key_len({len}) 应成功: {e}"));
         assert_eq!(aes::key_len(), len, "接线后 key_len 应等于 cfg.aes_key_len");
@@ -271,14 +280,19 @@ fn i1_app_state_wiring_contract() {
 /// set_key_len(32)→(16) 进程内切换语义：切换真实生效、旧密文随即不可解（非粘滞）
 #[test]
 fn i2_set_key_len_switch_semantics() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let plain = b"switch-semantics-probe";
     let hour = 60_000u32;
 
     aes::set_key_len(32).expect("set 32");
     assert_eq!(aes::key_len(), 32);
     let c32 = aes::encrypt(plain, "SYNTH-key-32-abcdefghijklmnopqrstu", hour);
-    assert_eq!(aes::decrypt(&c32, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&c32, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true),
+        Some(plain.to_vec())
+    );
 
     aes::set_key_len(16).expect("set 16");
     assert_eq!(aes::key_len(), 16);
@@ -290,18 +304,26 @@ fn i2_set_key_len_switch_semantics() {
     );
     let c16 = aes::encrypt(plain, "SYNTH-key-32-abcdefghijklmnopqrstu", hour);
     assert_ne!(hex::encode(&c16), hex::encode(&c32), "切换后密文必须不同");
-    assert_eq!(aes::decrypt(&c16, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&c16, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true),
+        Some(plain.to_vec())
+    );
 
     // 再切回 32：旧 32 密文恢复可解（双向切换幂等）
     aes::set_key_len(32).expect("set 32 again");
-    assert_eq!(aes::decrypt(&c32, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true), Some(plain.to_vec()));
+    assert_eq!(
+        aes::decrypt(&c32, "SYNTH-key-32-abcdefghijklmnopqrstu", hour, true),
+        Some(plain.to_vec())
+    );
     aes::set_key_len(16).expect("复位 16");
 }
 
 /// set_key_len 非法值拒绝矩阵：拒绝后全局态保持不变（已在 i1 契约覆盖部分值，此处独立固化）
 #[test]
 fn i2_set_key_len_rejects_invalid_keeps_state() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     aes::set_key_len(16).expect("预置 16");
     for bad in [0u8, 15, 17, 31, 33, 64, 128, 255] {
         assert!(
@@ -329,10 +351,7 @@ fn i2_child_orchestration_controls() {
         .output()
         .expect("spawn 正控子进程");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "正控：子用例应通过。stdout={stdout}"
-    );
+    assert!(out.status.success(), "正控：子用例应通过。stdout={stdout}");
     assert!(
         stdout.contains("i2_child_probe") && stdout.contains("1 passed; 0 failed"),
         "正控：父编排必须观测到目标用例真实执行（非零匹配）：stdout={stdout}"
@@ -340,7 +359,12 @@ fn i2_child_orchestration_controls() {
 
     // ② 负控：子用例 panic → 非零退出，父进程必须观测到失败
     let out = Command::new(&exe)
-        .args(["--exact", "i2_child_failing_probe", "--ignored", "--test-threads=1"])
+        .args([
+            "--exact",
+            "i2_child_failing_probe",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("WF_I_CHILD", "1")
         .output()
         .expect("spawn 负控子进程");
@@ -357,7 +381,11 @@ fn i2_child_orchestration_controls() {
     // ③ 零匹配窗口：不存在的 --exact 名 → exit 0 + "running 0 tests"；
     // 父编排断言 stdout 不含 "1 passed; 0 failed"，证明零匹配不会被误判为通过
     let out = Command::new(&exe)
-        .args(["--exact", "i2_no_such_test__definitely_missing__", "--test-threads=1"])
+        .args([
+            "--exact",
+            "i2_no_such_test__definitely_missing__",
+            "--test-threads=1",
+        ])
         .output()
         .expect("spawn 零匹配子进程");
     assert!(
@@ -406,7 +434,9 @@ fn i2_child_failing_probe() {
 /// keyLen=32 空 payload（len==4 hour-only，J1 语义在 AES-256 下成立）；短/空密文必败
 #[test]
 fn i3_aes256_empty_payload_and_short_cipher() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let hour = 60_000u32;
     for len in [16u8, 32] {
         aes::set_key_len(len).expect("set_key_len");
@@ -419,9 +449,21 @@ fn i3_aes256_empty_payload_and_short_cipher() {
             "keyLen={len} 空载荷应返回 Some(empty) 而非 None（J1）"
         );
         // 短/空密文：长度非法必败（确定性分支）
-        assert_eq!(aes::decrypt(&[], "", hour, true), None, "keyLen={len} 空密文");
-        assert_eq!(aes::decrypt(&cipher[..1], "", hour, true), None, "keyLen={len} 1B 密文");
-        assert_eq!(aes::decrypt(&cipher[..12], "", hour, true), None, "keyLen={len} 非块对齐密文");
+        assert_eq!(
+            aes::decrypt(&[], "", hour, true),
+            None,
+            "keyLen={len} 空密文"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher[..1], "", hour, true),
+            None,
+            "keyLen={len} 1B 密文"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher[..12], "", hour, true),
+            None,
+            "keyLen={len} 非块对齐密文"
+        );
     }
     aes::set_key_len(16).expect("复位 16");
 }
@@ -429,17 +471,39 @@ fn i3_aes256_empty_payload_and_short_cipher() {
 /// 跨 hour check_time 容忍边界 ±24h（keyLen=16/32 双口径；负向差值同规则）
 #[test]
 fn i3_check_time_boundary_pm24() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let hour = 60_000u32;
     let plain = b"hour-boundary-probe";
     for len in [16u8, 32] {
         aes::set_key_len(len).expect("set_key_len");
         let cipher = aes::encrypt(plain, "", hour);
-        assert_eq!(aes::decrypt(&cipher, "", hour, true), Some(plain.to_vec()), "keyLen={len} 同 hour");
-        assert_eq!(aes::decrypt(&cipher, "", hour + 24, true), Some(plain.to_vec()), "keyLen={len} +24 容忍");
-        assert_eq!(aes::decrypt(&cipher, "", hour + 25, true), None, "keyLen={len} +25 拒绝");
-        assert_eq!(aes::decrypt(&cipher, "", hour - 24, true), Some(plain.to_vec()), "keyLen={len} -24 容忍");
-        assert_eq!(aes::decrypt(&cipher, "", hour - 25, true), None, "keyLen={len} -25 拒绝");
+        assert_eq!(
+            aes::decrypt(&cipher, "", hour, true),
+            Some(plain.to_vec()),
+            "keyLen={len} 同 hour"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher, "", hour + 24, true),
+            Some(plain.to_vec()),
+            "keyLen={len} +24 容忍"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher, "", hour + 25, true),
+            None,
+            "keyLen={len} +25 拒绝"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher, "", hour - 24, true),
+            Some(plain.to_vec()),
+            "keyLen={len} -24 容忍"
+        );
+        assert_eq!(
+            aes::decrypt(&cipher, "", hour - 25, true),
+            None,
+            "keyLen={len} -25 拒绝"
+        );
         assert_eq!(
             aes::decrypt(&cipher, "", hour + 25, false),
             Some(plain.to_vec()),
@@ -452,7 +516,9 @@ fn i3_check_time_boundary_pm24() {
 /// 非 ASCII key 派生：低字节截断（charCodeAt 语义）、超长截断到 key_len、短 key 补 0
 #[test]
 fn i3_non_ascii_key_low_byte_derivation() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // 低字节截断：Ā=U+0100→0x00，ÿ=U+00FF→0xFF，野=U+91CE→0xCE
     aes::set_key_len(32).expect("set 32");
@@ -469,7 +535,11 @@ fn i3_non_ascii_key_low_byte_derivation() {
     aes::set_key_len(32).expect("set 32");
     let long40 = "a".repeat(40);
     let long32 = "a".repeat(32);
-    assert_eq!(aes::key_from_user_key(&long40), aes::key_from_user_key(&long32), "超长截断到 32");
+    assert_eq!(
+        aes::key_from_user_key(&long40),
+        aes::key_from_user_key(&long32),
+        "超长截断到 32"
+    );
     let mut variant = long40.clone();
     variant.replace_range(32.., "b".repeat(8).as_str());
     assert_eq!(
@@ -482,7 +552,10 @@ fn i3_non_ascii_key_low_byte_derivation() {
     // '𝄞'=U+1D11E → Rust as u32 & 0xff = 0x1E（JS charCodeAt 取代理对 0xD834→0x34，两端口径不同，
     // 协议实际不使用增补平面 key，此处仅固化本端行为防漂移）
     let key = aes::key_from_user_key("𝄞");
-    assert_eq!(key[0], 0x1E, "Rust 侧按 Unicode 标量低字节（非 JS 代理对口径）");
+    assert_eq!(
+        key[0], 0x1E,
+        "Rust 侧按 Unicode 标量低字节（非 JS 代理对口径）"
+    );
 
     aes::set_key_len(16).expect("复位 16");
 }
@@ -491,7 +564,9 @@ fn i3_non_ascii_key_low_byte_derivation() {
 /// 同 keyLen 回环为正控
 #[test]
 fn i3_mutual_decrypt_fail_matrix() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let hour = 60_000u32;
     let keys = ["", "SYNTH-key-32-abcdefghijklmnopqrstu"];
     let payloads: [&[u8]; 2] = [b"", b"matrix-probe-16/32"];
@@ -501,7 +576,11 @@ fn i3_mutual_decrypt_fail_matrix() {
             let c16 = aes::encrypt(plain, key, hour);
             aes::set_key_len(32).expect("set 32");
             let c32 = aes::encrypt(plain, key, hour);
-            assert_ne!(hex::encode(&c16), hex::encode(&c32), "key={key:?} 两口径密文必须不同");
+            assert_ne!(
+                hex::encode(&c16),
+                hex::encode(&c32),
+                "key={key:?} 两口径密文必须不同"
+            );
             // 互解必败（双向 × 两 key × 两载荷 = 8 组负向）
             assert_eq!(
                 aes::decrypt(&c16, key, hour, true),
@@ -515,10 +594,22 @@ fn i3_mutual_decrypt_fail_matrix() {
                 "key={key:?} AES-256 密文不得被 AES-128 解出"
             );
             // 正控：同 keyLen 回环（空载荷 → Some(empty)）
-            let expect: Option<Vec<u8>> = if plain.is_empty() { Some(Vec::new()) } else { Some(plain.to_vec()) };
-            assert_eq!(aes::decrypt(&c16, key, hour, true), expect, "key={key:?} 16 回环");
+            let expect: Option<Vec<u8>> = if plain.is_empty() {
+                Some(Vec::new())
+            } else {
+                Some(plain.to_vec())
+            };
+            assert_eq!(
+                aes::decrypt(&c16, key, hour, true),
+                expect,
+                "key={key:?} 16 回环"
+            );
             aes::set_key_len(32).expect("set 32");
-            assert_eq!(aes::decrypt(&c32, key, hour, true), expect, "key={key:?} 32 回环");
+            assert_eq!(
+                aes::decrypt(&c32, key, hour, true),
+                expect,
+                "key={key:?} 32 回环"
+            );
         }
     }
     aes::set_key_len(16).expect("复位 16");
@@ -539,7 +630,12 @@ fn i4_aes256_rofl_connack_loopback_isolated() {
     // WF-CUSTOM: I-10/DEF-I-I01 父编排断言 stdout 含目标用例名与 "1 passed; 0 failed"，
     // 消除 --exact 零匹配仍 exit 0 的假绿窗口 [2026-12]
     let out = Command::new(exe)
-        .args(["--exact", "i4_aes256_rofl_connack_loopback", "--ignored", "--test-threads=1"])
+        .args([
+            "--exact",
+            "i4_aes256_rofl_connack_loopback",
+            "--ignored",
+            "--test-threads=1",
+        ])
         .env("WF_I_AES256_CHILD", "1")
         .output()
         .expect("spawn 子进程回环");
@@ -563,7 +659,9 @@ fn i4_aes256_rofl_connack_loopback_isolated() {
 #[tokio::test]
 async fn i4_aes256_rofl_connack_loopback() {
     if std::env::var_os("WF_I_AES256_CHILD").is_none() {
-        panic!("i4_aes256_rofl_connack_loopback 须经编排用例 i4_aes256_rofl_connack_loopback_isolated 运行");
+        panic!(
+            "i4_aes256_rofl_connack_loopback 须经编排用例 i4_aes256_rofl_connack_loopback_isolated 运行"
+        );
     }
     let secret = "SYNTH-secret-256-rofl";
     let hour = aes::current_hour();
@@ -639,7 +737,11 @@ async fn i4_aes256_rofl_connack_loopback() {
         .expect("2s 内应收到推送事件")
         .expect("push 通道不应关闭");
     assert_eq!(event, PushEvent::Kicked("SYNTH-kick-256".to_string()));
-    assert_eq!(session.state().conn, ConnState::Kicked, "ROFL 后状态必须保持 Kicked");
+    assert_eq!(
+        session.state().conn,
+        ConnState::Kicked,
+        "ROFL 后状态必须保持 Kicked"
+    );
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while session.is_connected().await && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -661,7 +763,9 @@ async fn i4_aes256_rofl_connack_loopback() {
 /// 且默认配置（Config::default / load_from 空输入）的 aes_key_len 恒为 16（接线输入不变）
 #[test]
 fn i5_auth_golden_default_keylen16_zero_regression() {
-    let _guard = KEY_LEN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = KEY_LEN_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     aes::set_key_len(AES_KEY_LEN_128).expect("显式默认 16");
     assert_eq!(aes::key_len(), 16, "默认口径 keyLen 必须为 16");
 
@@ -690,7 +794,9 @@ fn i5_auth_golden_default_keylen16_zero_regression() {
 fn i5_config_aeskeylen_contract_surface() {
     // 默认 16 / env 32 / 文件 32 / env>file
     assert_eq!(
-        Config::load_from(None, &HashMap::new()).expect("默认").aes_key_len,
+        Config::load_from(None, &HashMap::new())
+            .expect("默认")
+            .aes_key_len,
         16
     );
     assert_eq!(
@@ -702,7 +808,9 @@ fn i5_config_aeskeylen_contract_surface() {
     let dir = tempdir().expect("tempdir");
     let path = write_config(dir.path(), r#"{"aesKeyLen":32}"#);
     assert_eq!(
-        Config::load_from(Some(&path), &HashMap::new()).expect("文件 32").aes_key_len,
+        Config::load_from(Some(&path), &HashMap::new())
+            .expect("文件 32")
+            .aes_key_len,
         32
     );
     assert_eq!(
@@ -713,9 +821,10 @@ fn i5_config_aeskeylen_contract_surface() {
     );
     // 非法形状（env 与文件两路）
     assert!(matches!(
-        Config::load_from(None, &envmap(&[("WF_AES_KEY_LEN", "24")]),
-        ),
-        Err(ConfigError::InvalidEnvNumber { key: "WF_AES_KEY_LEN" })
+        Config::load_from(None, &envmap(&[("WF_AES_KEY_LEN", "24")]),),
+        Err(ConfigError::InvalidEnvNumber {
+            key: "WF_AES_KEY_LEN"
+        })
     ));
     let bad = write_config(dir.path(), r#"{"aesKeyLen":24}"#);
     assert!(matches!(
@@ -751,24 +860,50 @@ fn i5_ipc_dto_snapshot_keys_unchanged() {
     let obj = value.as_object().expect("DTO 顶层必须是对象");
     let mut keys: Vec<&String> = obj.keys().collect();
     keys.sort();
-    let frozen = ["content", "conversation", "from_user", "message_id", "server_timestamp", "to", "to_user"];
+    let frozen = [
+        "content",
+        "conversation",
+        "from_user",
+        "message_id",
+        "server_timestamp",
+        "to",
+        "to_user",
+    ];
     let actual: Vec<&str> = keys.iter().map(|s| s.as_str()).collect();
-    assert_eq!(actual, frozen, "MsgReceivedDto 顶层键集合冻结（T29 快照适配复核）");
+    assert_eq!(
+        actual, frozen,
+        "MsgReceivedDto 顶层键集合冻结（T29 快照适配复核）"
+    );
 
     let conv = obj["conversation"].as_object().expect("conversation 对象");
     let mut conv_keys: Vec<&str> = conv.keys().map(|s| s.as_str()).collect();
     conv_keys.sort();
-    assert_eq!(conv_keys, ["conv_type", "line", "target"], "ConversationDto 键集合冻结");
+    assert_eq!(
+        conv_keys,
+        ["conv_type", "line", "target"],
+        "ConversationDto 键集合冻结"
+    );
 
     let content = obj["content"].as_object().expect("content 对象");
     let mut content_keys: Vec<&str> = content.keys().map(|s| s.as_str()).collect();
     content_keys.sort();
     assert_eq!(
         content_keys,
-        ["content_type", "persist_flag", "push_content", "searchable_content"],
+        [
+            "content_type",
+            "persist_flag",
+            "push_content",
+            "searchable_content"
+        ],
         "MessageContentDto 键集合冻结"
     );
 
-    assert_eq!(obj["message_id"], "4611686018427387905", "message_id 仍为字符串");
-    assert_eq!(obj["server_timestamp"], "1760000000", "server_timestamp 仍为字符串");
+    assert_eq!(
+        obj["message_id"], "4611686018427387905",
+        "message_id 仍为字符串"
+    );
+    assert_eq!(
+        obj["server_timestamp"], "1760000000",
+        "server_timestamp 仍为字符串"
+    );
 }

@@ -2,12 +2,10 @@
 // 边界：本模块只维护 conversations 表自身摘要列，不直接读消息表；未读唯一变更路径是 apply_message。
 use std::fmt;
 
-use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
+use sqlx::sqlite::SqliteRow;
 
-use crate::store::db::{
-    Db, META_ACTIVE_CONV_LINE, META_ACTIVE_CONV_TARGET, META_ACTIVE_CONV_TYPE,
-};
+use crate::store::db::{Db, META_ACTIVE_CONV_LINE, META_ACTIVE_CONV_TARGET, META_ACTIVE_CONV_TYPE};
 use crate::store::error::StoreError;
 use crate::store::message::StoredMessage;
 
@@ -86,24 +84,18 @@ impl ConversationStore {
 
         let mut tx = db.pool().begin().await?;
         // WF-CUSTOM: active 三键在同一事务内读取，消除「读 active 与写会话」之间的 TOCTOU 窗口 [M2-E-J3]
-        let active_type = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM meta WHERE key = ?",
-        )
-        .bind(META_ACTIVE_CONV_TYPE)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let active_target = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM meta WHERE key = ?",
-        )
-        .bind(META_ACTIVE_CONV_TARGET)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let active_line = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM meta WHERE key = ?",
-        )
-        .bind(META_ACTIVE_CONV_LINE)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let active_type = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+            .bind(META_ACTIVE_CONV_TYPE)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let active_target = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+            .bind(META_ACTIVE_CONV_TARGET)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let active_line = sqlx::query_scalar::<_, String>("SELECT value FROM meta WHERE key = ?")
+            .bind(META_ACTIVE_CONV_LINE)
+            .fetch_optional(&mut *tx)
+            .await?;
         let active = match (active_type, active_target, active_line) {
             (Some(conv_type), Some(target), Some(line)) => {
                 match (conv_type.parse::<i32>(), line.parse::<i32>()) {
@@ -138,9 +130,8 @@ impl ConversationStore {
             ),
             None => (0, 0, 0, false, false, 0),
         };
-        let newer = last_ts_old == 0
-            || last_ts > last_ts_old
-            || (last_ts == last_ts_old && seq > last_seq);
+        let newer =
+            last_ts_old == 0 || last_ts > last_ts_old || (last_ts == last_ts_old && seq > last_seq);
         let new_last_seq = if newer { seq } else { last_seq };
         let new_last_ts = if newer { last_ts } else { last_ts_old };
         let new_last_message_id = if newer {
@@ -232,11 +223,7 @@ impl ConversationStore {
     ///
     /// WF-CUSTOM: read_seq 只前进不回退（max 语义），与 read_head 一致；会话不存在时仍置 active，
     /// 便于空会话首屏打开后新消息不计未读 [M2-T13]
-    pub async fn mark_read(
-        db: &Db,
-        key: ConvKey,
-        read_seq: i64,
-    ) -> Result<(), StoreError> {
+    pub async fn mark_read(db: &Db, key: ConvKey, read_seq: i64) -> Result<(), StoreError> {
         sqlx::query(
             "UPDATE conversations SET unread = 0, \
              read_seq = CASE WHEN ? > read_seq THEN ? ELSE read_seq END \
@@ -328,14 +315,12 @@ impl ConversationStore {
                 }
             }
             None => {
-                sqlx::query(
-                    "DELETE FROM meta WHERE key IN (?, ?, ?)",
-                )
-                .bind(META_ACTIVE_CONV_TYPE)
-                .bind(META_ACTIVE_CONV_TARGET)
-                .bind(META_ACTIVE_CONV_LINE)
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query("DELETE FROM meta WHERE key IN (?, ?, ?)")
+                    .bind(META_ACTIVE_CONV_TYPE)
+                    .bind(META_ACTIVE_CONV_TARGET)
+                    .bind(META_ACTIVE_CONV_LINE)
+                    .execute(&mut *tx)
+                    .await?;
             }
         }
         tx.commit().await?;

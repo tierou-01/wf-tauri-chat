@@ -88,7 +88,12 @@ async fn eobs1_bulk_clear_must_not_reuse_mark_read() {
     let db = open_db().await;
     ingest(&db, stored(1, 0, "peer-a", "peer-a", "a", 3, 100)).await;
     ingest(&db, stored(2, 0, "peer-a", "peer-a", "b", 3, 200)).await;
-    assert!(ConversationStore::active(&db).await.expect("active").is_none());
+    assert!(
+        ConversationStore::active(&db)
+            .await
+            .expect("active")
+            .is_none()
+    );
 
     commands::mark_read(&db, 0, "peer-a", 0, "2".into())
         .await

@@ -1,10 +1,8 @@
 // WF-CUSTOM: M2-T13 会话列表/未读/置顶免打扰契约用例（无网络） [M2-T13]
 use std::collections::HashSet;
 
-use wf_tauri_chat_lib::store::conversation::{
-    ConvKey, ConversationStore, NON_TEXT_SUMMARY,
-};
-use wf_tauri_chat_lib::store::db::{Db, DB_FILE_NAME};
+use wf_tauri_chat_lib::store::conversation::{ConvKey, ConversationStore, NON_TEXT_SUMMARY};
+use wf_tauri_chat_lib::store::db::{DB_FILE_NAME, Db};
 use wf_tauri_chat_lib::store::message::{MessageStore, MsgStatus, StoredMessage};
 
 fn message(
@@ -111,7 +109,7 @@ async fn summary_updates_with_latest_message() {
         &db,
         message(102, "echo_bot", "other", "late-old", 0, 3, 500),
         "SYNTH-user",
-    3000,
+        3000,
     )
     .await;
     assert_eq!(row.last_seq, 2, "摘要 last_seq 不应回退");
@@ -166,7 +164,11 @@ async fn list_sorts_top_then_last_ts() {
         .expect("set top");
     let list = ConversationStore::list(&db, 10, 0).await.expect("list");
     let targets: Vec<&str> = list.iter().map(|row| row.target.as_str()).collect();
-    assert_eq!(targets, vec!["a", "b", "c"], "top 优先，其余按 last_ts DESC");
+    assert_eq!(
+        targets,
+        vec!["a", "b", "c"],
+        "top 优先，其余按 last_ts DESC"
+    );
 }
 
 /// 未读规则矩阵：自消息/persist_flag!=3/当前打开会话/重复消息均不计数。
@@ -204,7 +206,9 @@ async fn unread_rule_matrix() {
     .await;
     assert_eq!(row.unread, 0, "当前打开会话不计未读");
     // 关闭后正常计
-    ConversationStore::set_active(&db, None).await.expect("close");
+    ConversationStore::set_active(&db, None)
+        .await
+        .expect("close");
     let row = apply(
         &db,
         message(4, "echo_bot", "other", "normal", 0, 3, 4000),
@@ -214,12 +218,9 @@ async fn unread_rule_matrix() {
     .await;
     assert_eq!(row.unread, 1, "非当前打开会话计未读");
     // 重复消息（insert None）不调用 apply_message，未读不变
-    let duplicate = MessageStore::insert(
-        &db,
-        &message(4, "echo_bot", "other", "dup", 0, 3, 5000),
-    )
-    .await
-    .expect("insert dup");
+    let duplicate = MessageStore::insert(&db, &message(4, "echo_bot", "other", "dup", 0, 3, 5000))
+        .await
+        .expect("insert dup");
     assert_eq!(duplicate, None);
     let row = ConversationStore::get(&db, ConvKey::new(0, "echo_bot", 0))
         .await
@@ -250,14 +251,20 @@ async fn mark_read_zeroes_and_writes_read_seq() {
     ConversationStore::mark_read(&db, key.clone(), 2)
         .await
         .expect("mark_read");
-    let row = ConversationStore::get(&db, key.clone()).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key.clone())
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.unread, 0);
     assert_eq!(row.read_seq, 2);
     // 回退 read_seq 不生效
     ConversationStore::mark_read(&db, key.clone(), 1)
         .await
         .expect("mark_read lower");
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert_eq!(row.read_seq, 2, "read_seq 只前进不回退");
 }
 
@@ -280,7 +287,10 @@ async fn set_flags_persists_across_restart() {
         .expect("set flags");
     drop(db);
     let db = Db::open(&path).await.expect("reopen");
-    let row = ConversationStore::get(&db, key).await.expect("get").expect("row");
+    let row = ConversationStore::get(&db, key)
+        .await
+        .expect("get")
+        .expect("row");
     assert!(row.top);
     assert!(row.mute);
     // 只改一列
@@ -322,7 +332,10 @@ async fn total_unread_matches_sum() {
     .await;
     let list = ConversationStore::list(&db, 10, 0).await.expect("list");
     let sum: u32 = list.iter().map(|row| row.unread).sum();
-    assert_eq!(ConversationStore::total_unread(&db).await.expect("total"), sum);
+    assert_eq!(
+        ConversationStore::total_unread(&db).await.expect("total"),
+        sum
+    );
     assert_eq!(sum, 3);
 }
 
@@ -359,11 +372,24 @@ fn total_unread_property() {
 #[tokio::test]
 async fn list_pagination_and_empty() {
     let db = Db::open_in_memory().await.expect("open");
-    assert!(ConversationStore::list(&db, 10, 0).await.expect("list").is_empty());
+    assert!(
+        ConversationStore::list(&db, 10, 0)
+            .await
+            .expect("list")
+            .is_empty()
+    );
     for index in 0..5u64 {
         apply(
             &db,
-            message(index + 1, &format!("c{index}"), "other", "x", 0, 3, index as i64 + 1),
+            message(
+                index + 1,
+                &format!("c{index}"),
+                "other",
+                "x",
+                0,
+                3,
+                index as i64 + 1,
+            ),
             "SYNTH-user",
             index as i64 + 1,
         )

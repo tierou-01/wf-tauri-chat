@@ -118,10 +118,7 @@ impl ImSession {
     ///
     /// WF-CUSTOM: 请求体 id/type 用 varint_req 强制上线（proto2 required）；响应体解码后
     /// 仅当 current > read_head 才推进游标，防回退 [M1-C1]
-    pub async fn pull_messages(
-        &self,
-        pull_type: PullType,
-    ) -> Result<PullMessageResult, ImError> {
+    pub async fn pull_messages(&self, pull_type: PullType) -> Result<PullMessageResult, ImError> {
         let result = self.pull_messages_raw(pull_type).await?;
         self.advance_read_head(result.current);
         // WF-CUSTOM: M2-T11 read_head 落库（未接线存储时 no-op；失败不阻断拉取） [M2-T11]
@@ -144,9 +141,8 @@ impl ImSession {
         let buf = request.encode();
         let resp = self.request(PULL_TOPIC, &buf).await?;
         match resp {
-            Some(data) => PullMessageResult::decode(&data).map_err(|e| {
-                ImError::Protocol(format!("PullMessageResult 解码失败: {e}"))
-            }),
+            Some(data) => PullMessageResult::decode(&data)
+                .map_err(|e| ImError::Protocol(format!("PullMessageResult 解码失败: {e}"))),
             // 服务端 code=0 且无响应体：视为无增量，游标保持
             None => Ok(PullMessageResult {
                 messages: Vec::new(),

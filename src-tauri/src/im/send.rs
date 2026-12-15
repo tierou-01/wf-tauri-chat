@@ -150,13 +150,8 @@ impl ImSession {
         text: &str,
         line: i32,
     ) -> Result<Sent, ImError> {
-        let message = build_text_message(
-            conv_type,
-            target,
-            &self.login_result().user_id,
-            text,
-            line,
-        );
+        let message =
+            build_text_message(conv_type, target, &self.login_result().user_id, text, line);
         self.send_message_raw(&message).await
     }
 
@@ -196,15 +191,12 @@ impl ImSession {
         text: &str,
         line: i32,
     ) -> Result<Sent, ImError> {
-        let message = build_text_message(
-            conv_type,
-            target,
-            &self.login_result().user_id,
-            text,
-            line,
-        );
+        let message =
+            build_text_message(conv_type, target, &self.login_result().user_id, text, line);
         let stored = stored_from_message(&message, self.clock().now_ms());
-        let seq = OutboxStore::prepare(db, &stored).await.map_err(store_to_im)?;
+        let seq = OutboxStore::prepare(db, &stored)
+            .await
+            .map_err(store_to_im)?;
         match self.send_message_raw(&message).await {
             Ok(sent) => {
                 OutboxStore::attach_ack(db, seq, sent.message_id, sent.server_timestamp)
@@ -221,7 +213,9 @@ impl ImSession {
 
     /// 重发 outbox 条目（T16）：retry_count+1 后按原会话/正文重发，ack 回填或失败标记。
     pub async fn resend_message(&self, db: &Db, seq: i64) -> Result<Sent, ImError> {
-        let entry = OutboxStore::resend_take(db, seq).await.map_err(store_to_im)?;
+        let entry = OutboxStore::resend_take(db, seq)
+            .await
+            .map_err(store_to_im)?;
         let message = message_from_entry(&entry);
         match self.send_message_raw(&message).await {
             Ok(sent) => {

@@ -5,13 +5,15 @@ mod common;
 use httpmock::prelude::*;
 use serde_json::json;
 
-use common::{synthetic_token, test_connect_opts, BrokerConfig, MockBroker};
+use common::{BrokerConfig, MockBroker, synthetic_token, test_connect_opts};
 use wf_tauri_chat_lib::config::{Config, PLATFORM_LINUX};
 use wf_tauri_chat_lib::crypto::aes;
 use wf_tauri_chat_lib::crypto::token::ImToken;
-use wf_tauri_chat_lib::im::auth::{build_connect_password, build_connect_password_at, login_pwd, LoginResult};
-use wf_tauri_chat_lib::im::error::{server_message, AuthError, ImError};
-use wf_tauri_chat_lib::im::session::{ImSession, GETTOKEN_TOPIC};
+use wf_tauri_chat_lib::im::auth::{
+    LoginResult, build_connect_password, build_connect_password_at, login_pwd,
+};
+use wf_tauri_chat_lib::im::error::{AuthError, ImError, server_message};
+use wf_tauri_chat_lib::im::session::{GETTOKEN_TOPIC, ImSession};
 use wf_tauri_chat_lib::mqtt::client::MqttClient;
 use wf_tauri_chat_lib::mqtt::packet::ConnAck;
 use wf_tauri_chat_lib::pb::msgs::ConnectAckPayload;
@@ -49,14 +51,12 @@ async fn login_pwd_posts_expected_body_and_parses_token() {
     let server = MockServer::start();
     let token = synthetic_token("SYNTH-strToken", "SYNTH-secret", "SYNTH-db");
     let mock = server.mock(|when, then| {
-        when.method(POST)
-            .path("/login_pwd")
-            .json_body(json!({
-                "mobile": "SYNTH-mobile",
-                "password": "SYNTH-password",
-                "clientId": "SYNTH-client",
-                "platform": 7
-            }));
+        when.method(POST).path("/login_pwd").json_body(json!({
+            "mobile": "SYNTH-mobile",
+            "password": "SYNTH-password",
+            "clientId": "SYNTH-client",
+            "platform": 7
+        }));
         then.status(200).json_body(json!({
             "code": 0,
             "message": "success",
@@ -200,7 +200,10 @@ async fn request_pairs_code_and_aes_response() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let session = ImSession::new(
         client,
         secret.to_string(),
@@ -224,8 +227,8 @@ async fn request_pairs_code_and_aes_response() {
         })
         .expect("broker 应收到 MP PUBLISH");
     assert_eq!(publish.qos, 1);
-    let plain = aes::decrypt(&publish.payload, secret, aes::current_hour(), true)
-        .expect("请求体应可解密");
+    let plain =
+        aes::decrypt(&publish.payload, secret, aes::current_hour(), true).expect("请求体应可解密");
     assert_eq!(plain, b"SYNTH-req");
 }
 
@@ -242,7 +245,10 @@ async fn request_gettoken_uses_default_key() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let session = ImSession::new(
         client,
         secret.to_string(),
@@ -254,7 +260,10 @@ async fn request_gettoken_uses_default_key() {
         ConnectAckPayload::default(),
         synthetic_login(secret),
     );
-    let resp = session.request(GETTOKEN_TOPIC, b"").await.expect("GETTOKEN");
+    let resp = session
+        .request(GETTOKEN_TOPIC, b"")
+        .await
+        .expect("GETTOKEN");
     assert_eq!(resp.as_deref(), Some(&b"SYNTH-token"[..]));
 }
 
@@ -267,7 +276,10 @@ async fn request_decrypt_failure_maps_token_expired() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let session = ImSession::new(
         client,
         "SYNTH-secret".to_string(),
@@ -292,7 +304,10 @@ async fn request_nonzero_code_maps_server_error() {
     })
     .await;
     let mut client = MqttClient::new();
-    client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+    client
+        .connect(test_connect_opts(broker.addr(), vec![0x01]))
+        .await
+        .expect("CONNECT");
     let session = ImSession::new(
         client,
         "SYNTH-secret".to_string(),
@@ -319,7 +334,10 @@ async fn request_empty_response_returns_none() {
         })
         .await;
         let mut client = MqttClient::new();
-        client.connect(test_connect_opts(broker.addr(), vec![0x01])).await.expect("CONNECT");
+        client
+            .connect(test_connect_opts(broker.addr(), vec![0x01]))
+            .await
+            .expect("CONNECT");
         let session = ImSession::new(
             client,
             "SYNTH-secret".to_string(),
@@ -348,15 +366,21 @@ fn error_display_maps_chinese_text() {
     assert_eq!(server_message(254), "未实现(not implement)");
     assert_eq!(server_message(1), "服务端错误");
     assert!(ImError::Server(249).to_string().contains("超时"));
-    assert!(ImError::Auth(AuthError::TokenExpired)
-        .to_string()
-        .contains("token 过期"));
-    assert!(ImError::Auth(AuthError::BadSecret)
-        .to_string()
-        .contains("密钥不匹配"));
-    assert!(ImError::Auth(AuthError::Kicked)
-        .to_string()
-        .contains("被踢下线"));
+    assert!(
+        ImError::Auth(AuthError::TokenExpired)
+            .to_string()
+            .contains("token 过期")
+    );
+    assert!(
+        ImError::Auth(AuthError::BadSecret)
+            .to_string()
+            .contains("密钥不匹配")
+    );
+    assert!(
+        ImError::Auth(AuthError::Kicked)
+            .to_string()
+            .contains("被踢下线")
+    );
 }
 
 /// CredStore：内存读写/清理，Debug 不输出明文口令

@@ -50,7 +50,8 @@ impl Field {
 
     /// 长度前缀字段按 UTF-8 解释（非法 UTF-8 用替换字符，对齐预言机 toString('utf8')）
     pub fn as_str(&self) -> Option<String> {
-        self.as_bytes().map(|b| String::from_utf8_lossy(b).into_owned())
+        self.as_bytes()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
     }
 }
 

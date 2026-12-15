@@ -136,7 +136,11 @@ async fn b2_batch_insert_single_transaction() {
     let count = MessageStore::count(&db).await.expect("count");
     println!(
         "B2 batch 5000 rows single-tx: elapsed={elapsed_ms:.3}ms threshold={B2_TOTAL_MS}ms count={count} {}",
-        if elapsed_ms < B2_TOTAL_MS { "PASS" } else { "FAIL" }
+        if elapsed_ms < B2_TOTAL_MS {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
     assert_eq!(count, (B2_CONVERSATIONS * B2_PER_CONVERSATION) as u64);
     assert!(
@@ -201,7 +205,12 @@ async fn b4_storm_insert_with_duplicates() {
         } else {
             ((index - unique) % unique) as u64 + 1
         };
-        let message = stored(id, "echo_bot", &format!("bench-b4-{index}"), 1_000 + index as i64);
+        let message = stored(
+            id,
+            "echo_bot",
+            &format!("bench-b4-{index}"),
+            1_000 + index as i64,
+        );
         match MessageStore::insert(&db, &message).await {
             Ok(Some(seq)) => {
                 inserted += 1;
@@ -219,7 +228,11 @@ async fn b4_storm_insert_with_duplicates() {
     let count = MessageStore::count(&db).await.expect("count");
     println!(
         "B4 storm 500 rows (20% dup): elapsed={elapsed_ms:.3}ms threshold={B4_TOTAL_MS}ms inserted={inserted} duplicates={duplicates} count={count} {}",
-        if elapsed_ms < B4_TOTAL_MS { "PASS" } else { "FAIL" }
+        if elapsed_ms < B4_TOTAL_MS {
+            "PASS"
+        } else {
+            "FAIL"
+        }
     );
     assert_eq!(inserted, unique);
     assert_eq!(duplicates, B4_MESSAGES - unique);

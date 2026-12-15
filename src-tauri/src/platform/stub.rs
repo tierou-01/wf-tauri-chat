@@ -8,11 +8,21 @@ use crate::platform::{DesktopIntegration, PlatformError};
 /// stub 调用记录（断言用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StubCall {
-    SetupTray { unread: u32 },
-    Notify { title: String, body: String, silent: bool },
-    SetAutostart { enable: bool },
+    SetupTray {
+        unread: u32,
+    },
+    Notify {
+        title: String,
+        body: String,
+        silent: bool,
+    },
+    SetAutostart {
+        enable: bool,
+    },
     CacheDir,
-    ExportDiagnostics { into: PathBuf },
+    ExportDiagnostics {
+        into: PathBuf,
+    },
 }
 
 /// stub 平台实现（记录调用、返回 Ok）。
@@ -153,9 +163,11 @@ mod tests {
         assert!(calls.contains(&StubCall::SetAutostart { enable: true }));
         assert!(calls.contains(&StubCall::SetAutostart { enable: false }));
         assert!(calls.contains(&StubCall::CacheDir));
-        assert!(calls
-            .iter()
-            .any(|call| matches!(call, StubCall::ExportDiagnostics { .. })));
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, StubCall::ExportDiagnostics { .. }))
+        );
     }
 
     /// stub 自启开关幂等：重复 enable/disable 不报错、状态稳定。
