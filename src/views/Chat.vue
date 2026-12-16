@@ -4,14 +4,23 @@ import { computed, onMounted, ref } from "vue";
 import { useConversationsStore } from "../stores/conversations";
 import { useMessagesStore } from "../stores/messages";
 import { useProfilesStore } from "../stores/profiles";
+import { useSessionStore } from "../stores/session";
 import { call } from "../lib/ipc";
 import type { ConversationRowDto, SendTextReply } from "../lib/dto";
 
 const conversations = useConversationsStore();
 const messages = useMessagesStore();
 const profiles = useProfilesStore();
+const session = useSessionStore();
 
 const draft = ref("");
+
+// WF-CUSTOM: 新会话模式（纯 UI 缺口补齐：后端 send_text 支持任意目标，但会话行只在收到
+// 消息时产生，全新账号无法先开口）。状态仅在本组件内，登出/切换会话即清 [2026-12-17]
+const newTarget = ref("");
+const newChatMode = ref(false);
+const newChatTarget = ref("");
+const newChatError = ref("");
 
 const activeRow = computed<ConversationRowDto | null>(() => {
   if (!conversations.activeKey) return null;
@@ -27,15 +36,24 @@ const activeKey = computed(() => {
   return `${row.conv_type}:${row.target}:${row.line}`;
 });
 
-const activeMessages = computed(() => messages.byConv[activeKey.value] ?? []);
-const activePending = computed(() => messages.pending[activeKey.value] ?? []);
-const hasMore = computed(() => messages.hasMore[activeKey.value] ?? false);
+// WF-CUSTOM: 新会话模式下没有 activeRow，消息流/待发区按 0:{target}:0 键渲染 [2026-12-17]
+const newChatKey = computed(() => `0:${newChatTarget.value}:0`);
+const displayKey = computed(() =>
+  newChatMode.value ? newChatKey.value : activeKey.value,
+);
+
+const activeMessages = computed(() => messages.byConv[displayKey.value] ?? []);
+const activePending = computed(() => messages.pending[displayKey.value] ?? []);
+const hasMore = computed(() => messages.hasMore[displayKey.value] ?? false);
 
 function displayName(row: ConversationRowDto): string {
   return profiles.displayName(row.conv_type, row.target);
 }
 
 async function openConversation(row: ConversationRowDto) {
+  // WF-CUSTOM: 切换会话即退出新会话模式（状态只在本组件内） [2026-12-17]
+  newChatMode.value = false;
+  newChatError.value = "";
   await conversations.setActive(row);
   await messages.load(row);
   // E-OBS-1：只有打开会话才 mark_read（UI 层门控）。
@@ -47,10 +65,86 @@ async function loadMore() {
   if (activeRow.value) await messages.loadMore(activeRow.value);
 }
 
+// WF-CUSTOM: 发起会话入口——校验目标非空且非本人，进入新会话模式（convType=0/line=0） [2026-12-17]
+function startNewChat() {
+  const target = newTarget.value.trim();
+  if (!target) {
+    newChatError.value = "请输入对方 userId";
+    return;
+  }
+  if (target === session.selfUserId) {
+    newChatError.value = "不能与自己发起会话";
+    return;
+  }
+  newChatError.value = "";
+  newChatTarget.value = target;
+  newChatMode.value = true;
+  newTarget.value = "";
+}
+
+function cancelNewChat() {
+  newChatMode.value = false;
+  newChatTarget.value = "";
+  newChatError.value = "";
+}
+
+// WF-CUSTOM: 发送成功后刷新会话列表并激活该会话。后端 send_text 不写会话行
+// （src-tauri/src/ipc/commands.rs:158 只调 session.send_text；会话行仅由
+// src-tauri/src/im/engine.rs:287/367 的 ConversationStore::apply_message 在收到消息时产生），
+// 故 list_conversations 不会返回该会话——此处前端乐观 unshift 一行（字段对齐 ConversationRowDto） [2026-12-17]
+async function finishNewChat(target: string) {
+  await conversations.load();
+  const key = `0:${target}:0`;
+  let row = conversations.rows.find(
+    (r) => `${r.conv_type}:${r.target}:${r.line}` === key,
+  );
+  if (!row) {
+    row = {
+      conv_type: 0,
+      target,
+      line: 0,
+      last_seq: "0",
+      last_message_id: "0",
+      last_from_user: "",
+      last_content_type: 0,
+      last_summary: "",
+      last_ts: "0",
+      unread: 0,
+      top: false,
+      mute: false,
+      read_seq: "0",
+      updated_at: "0",
+    };
+    conversations.rows.unshift(row);
+  }
+  await conversations.setActive(row);
+  newChatMode.value = false;
+  newChatTarget.value = "";
+}
+
 async function send() {
-  if (!activeRow.value || !draft.value.trim()) return;
-  const row = activeRow.value;
   const text = draft.value.trim();
+  if (!text) return;
+  if (newChatMode.value) {
+    const conv = { conv_type: 0, target: newChatTarget.value, line: 0 };
+    draft.value = "";
+    messages.addPending(conv, text);
+    try {
+      const reply = await call<SendTextReply>("send_text", {
+        convType: conv.conv_type,
+        target: conv.target,
+        line: conv.line,
+        text,
+      });
+      messages.markSent({ message_id: reply.message_id, timestamp: reply.timestamp });
+      await finishNewChat(conv.target);
+    } catch (err) {
+      messages.markFailed({ reason: String(err) });
+    }
+    return;
+  }
+  if (!activeRow.value) return;
+  const row = activeRow.value;
   draft.value = "";
   messages.addPending(row, text);
   try {
@@ -83,6 +177,17 @@ onMounted(async () => {
           {{ conversations.totalUnread }}
         </span>
       </div>
+      <!-- WF-CUSTOM: 发起会话入口（会话行只在收到消息时产生，全新账号需能先开口） [2026-12-17] -->
+      <div class="new-chat">
+        <input
+          v-model="newTarget"
+          data-testid="new-target-input"
+          placeholder="对方 userId（如 wftest003）"
+          @keyup.enter="startNewChat"
+        />
+        <button data-testid="new-chat-button" @click="startNewChat">发起会话</button>
+      </div>
+      <p v-if="newChatError" class="new-chat-error">{{ newChatError }}</p>
       <button
         v-for="row in conversations.sortedRows"
         :key="`${row.conv_type}:${row.target}:${row.line}`"
@@ -105,6 +210,12 @@ onMounted(async () => {
       <div class="messages-header" v-if="activeRow">
         <strong>{{ displayName(activeRow) }}</strong>
         <span class="conv-meta">{{ activeRow.conv_type === 0 ? "单聊" : "群聊" }}</span>
+      </div>
+      <!-- WF-CUSTOM: 新会话模式提示条（发送目标 = 新会话目标，可取消） [2026-12-17] -->
+      <div class="messages-header new-chat-header" v-else-if="newChatMode">
+        <strong>新会话 → {{ newChatTarget }}</strong>
+        <span class="conv-meta">单聊</span>
+        <button class="cancel" @click="cancelNewChat">取消</button>
       </div>
       <button v-if="hasMore" class="load-more" data-testid="load-more" @click="loadMore">
         加载更早
@@ -136,7 +247,7 @@ onMounted(async () => {
           <div class="message-body">{{ pending.text }}</div>
         </div>
       </div>
-      <div class="composer" v-if="activeRow">
+      <div class="composer" v-if="activeRow || newChatMode">
         <input
           v-model="draft"
           data-testid="message-input"
@@ -175,6 +286,43 @@ onMounted(async () => {
   color: #fff;
   border-radius: 10px;
   padding: 0 8px;
+  font-size: 12px;
+}
+.new-chat {
+  display: flex;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid #e5e5e5;
+}
+.new-chat input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid #d0d0d0;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.new-chat button {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: #2f6fed;
+  color: #fff;
+  cursor: pointer;
+  font-size: 12px;
+}
+.new-chat-error {
+  margin: 0;
+  padding: 6px 14px;
+  color: #c0392b;
+  font-size: 12px;
+}
+.new-chat-header .cancel {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: #2f6fed;
+  cursor: pointer;
   font-size: 12px;
 }
 .conv-row {

@@ -77,6 +77,10 @@ async function logout() {
         <template v-if="session.conn.attempt">({{ session.conn.attempt }})</template>
       </span>
       <span class="spacer" />
+      <!-- WF-CUSTOM: 顶栏显示当前登录账号（session.selfUserId，登录前不显示） [2026-12-17] -->
+      <span v-if="session.loggedIn" class="self-id" data-testid="self-user-id">
+        {{ session.selfUserId }}
+      </span>
       <button v-if="session.loggedIn" class="link" @click="showSettings = !showSettings">
         设置
       </button>
@@ -123,6 +127,10 @@ async function logout() {
 }
 .spacer {
   flex: 1;
+}
+.self-id {
+  font-size: 12px;
+  color: #666;
 }
 .link {
   border: none;
