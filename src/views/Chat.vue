@@ -55,7 +55,12 @@ async function openConversation(row: ConversationRowDto) {
   newChatMode.value = false;
   newChatError.value = "";
   await conversations.setActive(row);
-  await messages.load(row);
+  // WF-CUSTOM: ghost 会话行（last_message_id==="0"，仅前端乐观插入、DB 无会话行）跳过
+  // messages.load——否则 DB 空页会覆盖 byConv 里刚发送成功的合成条目，消息从界面消失。
+  // 这是对「自发消息不落库」M3 缺口的前端缓解；根治需后端 send_text 落库（另开工单） [2026-12-17]
+  if (row.last_message_id !== "0") {
+    await messages.load(row);
+  }
   // E-OBS-1：只有打开会话才 mark_read（UI 层门控）。
   await conversations.markRead(row);
   await profiles.load([row.target], row.conv_type === 0 ? "user" : "group");
@@ -76,6 +81,11 @@ function startNewChat() {
     newChatError.value = "不能与自己发起会话";
     return;
   }
+  // WF-CUSTOM: 目标 userId 长度上限 64（后端 userId 契约上限），超长直接提示不发送 [2026-12-17]
+  if (target.length > 64) {
+    newChatError.value = "对方 userId 过长（≤64 字符）";
+    return;
+  }
   newChatError.value = "";
   newChatTarget.value = target;
   newChatMode.value = true;
@@ -93,54 +103,71 @@ function cancelNewChat() {
 // src-tauri/src/im/engine.rs:287/367 的 ConversationStore::apply_message 在收到消息时产生），
 // 故 list_conversations 不会返回该会话——此处前端乐观 unshift 一行（字段对齐 ConversationRowDto） [2026-12-17]
 async function finishNewChat(target: string) {
-  await conversations.load();
-  const key = `0:${target}:0`;
-  let row = conversations.rows.find(
-    (r) => `${r.conv_type}:${r.target}:${r.line}` === key,
-  );
-  if (!row) {
-    row = {
-      conv_type: 0,
-      target,
-      line: 0,
-      last_seq: "0",
-      last_message_id: "0",
-      last_from_user: "",
-      last_content_type: 0,
-      last_summary: "",
-      last_ts: "0",
-      unread: 0,
-      top: false,
-      mute: false,
-      read_seq: "0",
-      updated_at: "0",
-    };
-    conversations.rows.unshift(row);
+  // WF-CUSTOM: 发送在途期间用户可能已点开其他会话或已登出——开头快照判定，不满足时
+  // 只刷新列表，不 setActive、不强制拉回新会话（避免覆盖用户选择/向已 $reset 的 store 写残留） [2026-12-17]
+  const keepActive =
+    newChatMode.value && session.loggedIn && newChatTarget.value === target;
+  try {
+    await conversations.load();
+    if (!keepActive) return;
+    const key = `0:${target}:0`;
+    let row = conversations.rows.find(
+      (r) => `${r.conv_type}:${r.target}:${r.line}` === key,
+    );
+    if (!row) {
+      row = {
+        conv_type: 0,
+        target,
+        line: 0,
+        last_seq: "0",
+        last_message_id: "0",
+        last_from_user: "",
+        last_content_type: 0,
+        last_summary: "",
+        last_ts: "0",
+        unread: 0,
+        top: false,
+        mute: false,
+        read_seq: "0",
+        updated_at: "0",
+      };
+      conversations.rows.unshift(row);
+    }
+    await conversations.setActive(row);
+  } catch (err) {
+    // WF-CUSTOM: 列表刷新/setActive 失败只记日志，不推翻已成功的消息终态（sent） [2026-12-17]
+    console.error("finishNewChat 刷新会话列表失败", err);
+  } finally {
+    if (keepActive) {
+      newChatMode.value = false;
+      newChatTarget.value = "";
+    }
   }
-  await conversations.setActive(row);
-  newChatMode.value = false;
-  newChatTarget.value = "";
 }
 
 async function send() {
   const text = draft.value.trim();
   if (!text) return;
+  // WF-CUSTOM: 新会话模式发送分支——convType=0/line=0/target=新目标；消息终态与列表刷新
+  // 解耦（finishNewChat 自带 catch），刷新失败不推翻已成功的 sent 终态 [2026-12-17]
   if (newChatMode.value) {
     const conv = { conv_type: 0, target: newChatTarget.value, line: 0 };
     draft.value = "";
     messages.addPending(conv, text);
+    let reply: SendTextReply | undefined;
     try {
-      const reply = await call<SendTextReply>("send_text", {
+      reply = await call<SendTextReply>("send_text", {
         convType: conv.conv_type,
         target: conv.target,
         line: conv.line,
         text,
       });
       messages.markSent({ message_id: reply.message_id, timestamp: reply.timestamp });
-      await finishNewChat(conv.target);
     } catch (err) {
-      messages.markFailed({ reason: String(err) });
+      // WF-CUSTOM: 带上已知 message_id 精确关联 pending（IPC 失败时无 id，仍走 store 回退） [2026-12-17]
+      messages.markFailed({ reason: String(err), message_id: reply?.message_id });
     }
+    if (reply) await finishNewChat(conv.target);
     return;
   }
   if (!activeRow.value) return;
@@ -247,6 +274,7 @@ onMounted(async () => {
           <div class="message-body">{{ pending.text }}</div>
         </div>
       </div>
+      <!-- WF-CUSTOM: composer 在新会话模式下也显示（无 activeRow 时仍可发送到新目标） [2026-12-17] -->
       <div class="composer" v-if="activeRow || newChatMode">
         <input
           v-model="draft"
